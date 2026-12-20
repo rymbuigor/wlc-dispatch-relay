@@ -138,7 +138,7 @@ async function pollAlvys() {
     const ops = [];
     try {
       const monthStart = new Date(Date.UTC(cur.year, cur.month - 1, 1) - 12 * 3600e3);
-      const booked = (await alvysSearch('loads', { IncludeDeleted: false, DateRange: { Start: monthStart.toISOString(), End: new Date(Date.now() + 86400e3).toISOString() } }))
+      const booked = (await alvysSearch('loads', { IncludeDeleted: false, Status: String(cfg('ALVYS_BOOKED_STATUSES', 'Open,Reserved,Covered,Dispatched,En-Route,In Transit,Delivered,Trip Completed,Released,Released-Carrier Paid,Carrier Paid,Queued,Invoiced,Financed,Completed,Paid')).split(',').map((s) => s.trim()).filter(Boolean), DateRange: { Start: monthStart.toISOString(), End: new Date(Date.now() + 86400e3).toISOString() } }))
         .filter((l) => !/cancel|quoted|tonu|in review/i.test(String(l.Status || '')) && (() => { const c = when(l.CreatedAt); if (!isFinite(c)) return true; const p = localParts(new Date(c)); return p.year === cur.year && p.month === cur.month; })());
       const loadsGoal = num(cfg('LOADS_GOAL', ''));
       if (loadsGoal) G.loads_booked_pct = Math.round(booked.length / loadsGoal * 100);
