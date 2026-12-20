@@ -20,6 +20,10 @@ services:
         sync: false
       - key: DISPATCHERS
         sync: false
+      - key: DISPATCHER_GOAL
+        sync: false
+      - key: LOADS_GOAL
+        sync: false
       - key: SHEET_ID
         sync: false
       - key: CONTACT_EMAIL

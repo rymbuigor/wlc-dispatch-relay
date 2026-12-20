@@ -34,7 +34,7 @@ let alvysUsers = {}, usersAt = 0, usersNote = '';
 const dispName = (id) => (DISPATCHERS[id] && DISPATCHERS[id].name) || alvysUsers[id] || alvysUsers[String(id).toLowerCase()] || null;
 const dispGoal = (id) => { const n = dispName(id); return (DISPATCHERS[id] && DISPATCHERS[id].goal) || (n && GOAL_BY_NAME[n.toLowerCase()]) || DEFAULT_GOAL || null; };
 
-const state = { trucks: [], legend: null, alvys: {}, board: [], weather: [], sheetGoals: {}, attention: [], seenDispatchers: {}, tripCount: 0,
+const state = { late: [], opsNote: '', trucks: [], legend: null, alvys: {}, board: [], weather: [], sheetGoals: {}, attention: [], seenDispatchers: {}, tripCount: 0,
   sources: { radar: { ok: false, note: 'starting' }, samsara: { ok: false, note: 'not set up' }, alvys: { ok: false, note: 'not set up' }, weather: { ok: false, note: 'starting' }, sheet: { ok: false, note: 'not set up' } } };
 const mark = (name, ok, note) => { state.sources[name] = { ok, note: note || '', at: new Date().toISOString() }; if (!ok) console.log('[' + name + '] ' + note); };
 
@@ -85,6 +85,13 @@ async function alvysSearch(what, body) {
 const localParts = (d) => { const p = {}; new Intl.DateTimeFormat('en-US', { timeZone: TZ, year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(d).forEach((x) => { p[x.type] = +x.value; }); return p; };
 const miles = (m) => { if (!m || !m.Distance) return 0; const v = +m.Distance.Value || 0, u = String(m.Distance.UnitOfMeasure || 'Miles').toLowerCase(); return u.startsWith('kilo') ? v * 0.621371 : u.startsWith('meter') ? v / 1609.344 : u.startsWith('feet') ? v / 5280 : v; };
 const amt = (a) => (a && +a.Amount) || 0;
+/* Alvys gives some times without a time zone. Those are read as local time in TIMEZONE. */
+function when(s) { if (!s) return NaN; s = String(s); if (/Z$|[+-]\d\d:?\d\d$/.test(s)) return Date.parse(s);
+  const u = Date.parse(s.replace(' ', 'T') + 'Z'); if (!isFinite(u)) return NaN;
+  const p = {}; new Intl.DateTimeFormat('en-US', { timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' }).formatToParts(new Date(u)).forEach((x) => { p[x.type] = +x.value; });
+  return u - (Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - u); }
+const dueText = (ms) => { const d = new Date(ms), same = localParts(d).day === localParts(new Date()).day && Date.now() - ms < 86400e3;
+  return same ? d.toLocaleTimeString('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString('en-US', { timeZone: TZ, month: 'short', day: 'numeric' }); };
 function dept(trip) { const e = [(trip.Trailer && trip.Trailer.EquipmentType) || ''].concat(trip.RequiredEquipment || []).join(' ').toLowerCase();
   return /reefer|refriger|temp/.test(e) ? 'reefer' : /flat|step|conestoga|deck|rgn|lowboy/.test(e) ? 'flatbed' : /van|dry/.test(e) ? 'dryvan' : 'other'; }
 
@@ -99,7 +106,7 @@ async function pollAlvys() {
       catch (e) { usersNote = 'could not read Alvys users: ' + String(e.message || e).slice(0, 80); }
     }
     const all = await alvysSearch('trips', { IncludeDeleted: false, Status: DELIVERED, DeliveryDateRange: { Start: start.toISOString(), End: end.toISOString() } });
-    const trips = all.filter((t) => { const d = t.DeliveredAt || t.DeliveryDate; if (!d) return false; const p = localParts(new Date(d)); return p.year === cur.year && p.month === cur.month; });
+    const trips = all.filter((t) => { const d = when(t.DeliveredAt || t.DeliveryDate); if (!isFinite(d)) return false; const p = localParts(new Date(d)); return p.year === cur.year && p.month === cur.month; });
     /* revenue comes from the load (counted once per load); miles from its trips */
     const loadNos = [...new Set(trips.map((t) => t.LoadNumber).filter(Boolean))], loadRev = {};
     for (let i = 0; i < loadNos.length; i += 150) {
@@ -114,10 +121,10 @@ async function pollAlvys() {
       const gross = first ? r.total : 0, rev = first ? (RPM_REVENUE === 'linehaul' ? r.linehaul : r.total) : 0;
       const lm = miles(t.LoadedMileage), tm = miles(t.TotalMileage) || lm + miles(t.EmptyMileage), mi = RPM_MILES === 'loaded' ? lm : tm;
       loaded += lm; total += tm;
-      const d = dept(t), wk = Math.min(5, Math.ceil(localParts(new Date(t.DeliveredAt || t.DeliveryDate)).day / 7));
+      const d = dept(t), wk = Math.min(5, Math.ceil(localParts(new Date(when(t.DeliveredAt || t.DeliveryDate))).day / 7));
       for (const b of [A.all, A[d], (weeks[wk] = weeks[wk] || agg())]) { b.rev += rev; b.gross += gross; b.mi += mi; }
       const id = t.DispatcherId || t.DispatchedBy || 'unassigned'; (disp[id] = disp[id] || { gross: 0, loads: 0 }); disp[id].gross += gross; if (first) disp[id].loads++;
-      if (t.DeliveredAt && t.DeliveryDate) { timed++; if (Date.parse(t.DeliveredAt) <= Date.parse(t.DeliveryDate) + GRACE_MIN * 60000) onTime++; }
+      if (t.DeliveredAt && t.DeliveryDate && isFinite(when(t.DeliveredAt)) && isFinite(when(t.DeliveryDate))) { timed++; if (when(t.DeliveredAt) <= when(t.DeliveryDate) + GRACE_MIN * 60000) onTime++; }
     }
     const rpm = (b) => (b.mi > 0 ? +(b.rev / b.mi).toFixed(2) : null), G = {};
     const goal = num(cfg('GROSS_GOAL', ''));
@@ -127,6 +134,32 @@ async function pollAlvys() {
     for (let w = 1; w <= 5; w++) G['week' + w + '_rpm'] = weeks[w] && rpm(weeks[w]) != null ? rpm(weeks[w]) : '';
     if (total > 0) G.loaded_miles_pct = Math.round(loaded / total * 100);
     if (timed > 0) G.on_time_pct = Math.round(onTime / timed * 100);
+    /* ----- operations picture: loads booked, trucks covered for the next 48 hours, trucks running late ----- */
+    const ops = [];
+    try {
+      const monthStart = new Date(Date.UTC(cur.year, cur.month - 1, 1) - 12 * 3600e3);
+      const booked = (await alvysSearch('loads', { IncludeDeleted: false, DateRange: { Start: monthStart.toISOString(), End: new Date(Date.now() + 86400e3).toISOString() } }))
+        .filter((l) => !/cancel|quoted|tonu|in review/i.test(String(l.Status || '')) && (() => { const c = when(l.CreatedAt); if (!isFinite(c)) return true; const p = localParts(new Date(c)); return p.year === cur.year && p.month === cur.month; })());
+      const loadsGoal = num(cfg('LOADS_GOAL', ''));
+      if (loadsGoal) G.loads_booked_pct = Math.round(booked.length / loadsGoal * 100);
+      ops.push(booked.length + ' loads booked this month' + (loadsGoal ? '' : ' (set LOADS_GOAL to show it as a % on the wall)'));
+    } catch (e) { ops.push('loads booked: ' + String(e.message || e).slice(0, 80)); }
+    try {
+      const trucks = await alvysSearch('trucks', { IsActive: true }), numOf = {}; trucks.forEach((t) => { if (t.Id) numOf[t.Id] = String(t.TruckNum || ''); });
+      const open = await alvysSearch('trips', { IncludeDeleted: false, Status: ['Covered', 'Dispatched', 'In Transit'] });
+      const nowMs = Date.now(), covered = new Set(), late = [], lateGrace = +cfg('LATE_GRACE_MINUTES', 60) * 60000, lateMax = +cfg('LATE_MAX_HOURS', 72) * 3600e3;
+      for (const t of open) {
+        const id = t.Truck && t.Truck.Id, pick = when(t.PickupDate), due = when(t.DeliveryDate), moving = /transit/i.test(t.Status || '');
+        if (id && numOf[id] !== undefined && (moving || !isFinite(pick) || (pick <= nowMs + 48 * 3600e3 && pick >= nowMs - 7 * 86400e3))) covered.add(id);
+        if (!id || numOf[id] === undefined) continue; /* only our own trucks */
+        if (!t.DeliveredAt && isFinite(due) && nowMs - due > lateGrace && nowMs - due < lateMax && (moving || t.PickedUpAt)) late.push({ unit: numOf[id] || t.TripNumber, over: nowMs - due, text: 'Load ' + (t.LoadNumber || t.TripNumber || '') + ' · delivery was due ' + dueText(due) });
+        else if (!t.PickedUpAt && !moving && isFinite(pick) && nowMs - pick > lateGrace && nowMs - pick < lateMax) late.push({ unit: numOf[id] || t.TripNumber, over: nowMs - pick, text: 'Load ' + (t.LoadNumber || t.TripNumber || '') + ' · pickup was due ' + dueText(pick) });
+      }
+      const seen = {}; state.late = late.sort((a, b) => b.over - a.over).filter((x) => (seen[x.unit] ? false : (seen[x.unit] = true)));
+      if (trucks.length) G.trucks_covered_48h_pct = Math.round(covered.size / trucks.length * 100);
+      ops.push(trucks.length + ' active trucks, ' + covered.size + ' covered for the next 48 h, ' + state.late.length + ' running late');
+    } catch (e) { ops.push('trucks covered / late: ' + String(e.message || e).slice(0, 80)); }
+    state.opsNote = ops.join(' | ');
     state.alvys = G; state.tripCount = trips.length;
     state.seenDispatchers = {}; for (const id in disp) state.seenDispatchers[id] = disp[id].loads;
     state.board = Object.keys(disp).filter((id) => id !== 'unassigned' && dispName(id) && dispGoal(id)).map((id) => [dispName(id), Math.round(disp[id].gross / dispGoal(id) * 100)]);
@@ -211,15 +244,18 @@ function feed() {
   const targets = {}; for (const k of ['rpm_target', 'reefer_target', 'dryvan_target', 'flatbed_target', 'loaded_miles_target']) { const v = num(cfg(k.toUpperCase(), '')); if (v != null) targets[k] = v; }
   const goals = Object.assign({}, targets, state.sheetGoals, state.alvys);
   const byName = {}; state.trucks.forEach((t) => { byName[t.n.toLowerCase()] = t; });
-  const attention = state.attention.map((a) => { const t = byName[String(a.unit).toLowerCase()]; if (!t) return a;
+  const flagged = {}; state.attention.forEach((a) => { flagged[String(a.unit).toLowerCase()] = true; });
+  const autoLate = String(cfg('AUTO_LATE', 'on')).toLowerCase() === 'off' ? [] : state.late.filter((l) => !flagged[String(l.unit).toLowerCase()]).map((l) => ({ unit: l.unit, reason: 'Late', text: l.text, near: '' }));
+  const attention = state.attention.concat(autoLate).map((a) => { const t = byName[String(a.unit).toLowerCase()]; if (!t) return a;
     const parts = String(t.w).split(',').map((s) => s.trim()), st = stateOf(t.w), city = parts.length >= 2 ? parts[parts.length - 2] : '';
     return Object.assign({}, a, { lat: t.lat, lon: t.lon, near: city && st ? city + ', ' + st : a.near }); });
   return { updated: new Date().toISOString(), sources: state.sources, trucks: state.sources.samsara.at ? state.trucks.map((t) => ({ n: t.n, lat: t.lat, lon: t.lon, s: t.s })) : null,
-    legend: state.legend, goals, board: state.board, weather: state.sources.weather.at ? state.weather : null, attention: state.sources.sheet.at ? attention : null };
+    legend: state.legend && state.sources.alvys.ok ? state.legend.concat([['Running late', state.late.length, '#f0883c']]) : state.legend, goals, board: state.board, weather: state.sources.weather.at ? state.weather : null, attention: state.sources.sheet.at || state.sources.alvys.at ? attention : null };
 }
 function statusText() {
   const L = ['WLC dispatch wall relay', 'Time: ' + new Date().toString(), ''];
   for (const k in state.sources) { const s = state.sources[k]; L.push((s.ok ? 'OK      ' : 'PROBLEM ') + k.padEnd(8) + ' ' + (s.note || '') + (s.at ? '   (checked ' + s.at + ')' : '')); }
+  if (state.opsNote) L.push('', 'Alvys operations: ' + state.opsNote);
   L.push('', 'RPM formula: ' + RPM_REVENUE + ' revenue / ' + RPM_MILES + ' miles.  Month rule: delivered this month (' + TZ + ').');
   L.push('Gross goal set: ' + (num(cfg('GROSS_GOAL', '')) ? 'yes' : 'NO - company gross % will not show'), '', 'Dispatchers in Alvys this month' + (usersNote ? '  (' + usersNote + ')' : '') + ':');
   for (const id in state.seenDispatchers) { const n = dispName(id), g = dispGoal(id);
