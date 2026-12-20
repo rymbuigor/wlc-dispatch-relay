@@ -94,7 +94,7 @@ html,body{margin:0;height:100%;background:#060a12;overflow:hidden}
 /* RELAY_URL: address of the relay program that holds the Samsara and Alvys keys, for example 'http://192.168.1.50:8787'.
    When it is set, the wall reads everything from the relay (live trucks, RPM, gross, weather, attention list).
    RELAY_KEY: only if ACCESS_KEY is set in the relay's settings. You can also add ?relay=ADDRESS to the page address. */
-var CONFIG = { RELAY_URL: '', RELAY_KEY: '', SCREEN: 'full', SHEET_ID: '', REFRESH_SECONDS: 60, ATTENTION_ROWS: 4, ATTENTION_PAGE_SECONDS: 10, BOARD_ROWS: 8 };
+var CONFIG = { RELAY_URL: '', RELAY_KEY: '', SCREEN: 'full', SHEET_ID: '', REFRESH_SECONDS: 60, ATTENTION_ROWS: 4, ATTENTION_PAGE_SECONDS: 10, BOARD_ROWS: 8, CHART_STYLE: '3d' /* '3d' ribbons or 'lines' for the department chart */ };
 
 var CITY = {"San Francisco":[144,355],"Sacramento":[172,337],"Salt Lake City":[404,320],"Cheyenne":[565,329],"Omaha":[766,335],"Des Moines":[818,324],"Chicago":[953,308],"Cleveland":[1087,303],"New York":[1263,294],"Seattle":[228,67],"Spokane":[326,90],"Billings":[500,180],"Sioux Falls":[749,265],"Buffalo":[1142,251],"Boston":[1315,229],"Denver":[557,372],"Kansas City":[798,401],"St. Louis":[901,412],"Indianapolis":[992,369],"Columbus":[1064,354],"Baltimore":[1214,350],"Flagstaff":[381,489],"Albuquerque":[503,510],"Amarillo":[621,516],"Oklahoma City":[727,513],"Little Rock":[857,533],"Memphis":[911,518],"Nashville":[989,481],"Knoxville":[1059,479],"Raleigh":[1187,465],"Los Angeles":[214,492],"Phoenix":[362,541],"Tucson":[383,582],"El Paso":[495,612],"San Antonio":[699,697],"Houston":[781,687],"New Orleans":[921,677],"Mobile":[972,650],"Jacksonville":[1139,642],"Dallas":[744,595],"Shreveport":[822,603],"Jackson":[913,605],"Birmingham":[996,561],"Atlanta":[1055,548],"Miami":[1200,772],"Savannah":[1145,587],"Richmond":[1205,406],"Washington DC":[1206,363],"Philadelphia":[1242,323],"Laredo":[670,754],"Minneapolis":[823,221],"San Diego":[231,537],"Portland":[204,126],"Tampa":[1129,716],"Chattanooga":[1028,511],"Lexington":[1037,417],"Cincinnati":[1033,385],"Detroit":[1053,283],"Louisville":[1006,414],"Las Vegas":[302,445],"Fargo":[748,164],"Madison":[910,275],"Tulsa":[765,492],"Charlotte":[1136,490],"Pittsburgh":[1130,329],"Milwaukee":[943,273],"Orlando":[1155,694],"Boise":[325,216],"Reno":[217,319],"Austin":[719,671],"Wichita":[733,444],"Green Bay":[937,228],"Joliet":[943,319],"Gary":[960,316],"Toledo":[1044,305]};
 var LABELS = ['Chicago','Dallas','Atlanta','Los Angeles','New York','Seattle','Denver','Kansas City','Memphis','Houston','Miami','Salt Lake City','Phoenix','Minneapolis','Laredo','Nashville'];
@@ -195,7 +195,9 @@ function renderGross(cal) {
 
 function renderRpm() {
   var now = g('rpm_month', 0), goal = g('rpm_target', 0), gap = now - goal, c = !goal ? '#f3ecdc' : gap >= 0 ? GREEN : RED;
-  var depts = [['REEFER', 'reefer'], ['DRY VAN', 'dryvan'], ['FLATBED', 'flatbed']].map(function (d) { var v = g(d[1] + '_rpm', 0), t = g(d[1] + '_target', 0); return '<div class="dept"><div class="col" style="gap:2px"><div class="nowrap" style="font-size:30px;letter-spacing:.16em;color:#c9a35c">' + d[0] + '</div><div class="muted nowrap" style="font-size:20px;letter-spacing:.06em">TARGET $' + money(t) + '</div></div><div style="font-size:64px;font-weight:500;line-height:1;color:' + (!t ? '#f3ecdc' : v >= t ? GREEN : RED) + '">$' + money(v) + '</div></div>'; }).join('');
+  var LINE = { reefer: '#7cc4ff', dryvan: '#e8cf9a', flatbed: '#c79bff' };
+  var multi = (D.weeks || []).filter(function (x) { return num(x.reefer) != null || num(x.dryvan) != null || num(x.flatbed) != null; }).length >= 2;
+  var depts = [['REEFER', 'reefer'], ['DRY VAN', 'dryvan'], ['FLATBED', 'flatbed']].map(function (d) { var v = g(d[1] + '_rpm', 0), t = g(d[1] + '_target', 0); return '<div class="dept"' + (multi ? ' style="border-left:8px solid ' + LINE[d[1]] + '"' : '') + '><div class="col" style="gap:2px"><div class="nowrap" style="font-size:30px;letter-spacing:.16em;color:#c9a35c">' + d[0] + '</div><div class="muted nowrap" style="font-size:20px;letter-spacing:.06em">TARGET $' + money(t) + '</div></div><div style="font-size:64px;font-weight:500;line-height:1;color:' + (!t ? '#f3ecdc' : v >= t ? GREEN : RED) + '">$' + money(v) + '</div></div>'; }).join('');
   var wk = []; if (D.weeks && D.weeks.length) D.weeks.forEach(function (x) { if (num(x.rpm) != null) wk.push([x.label, num(x.rpm), x.note || '']); });
   else for (var i = 1; i <= 5; i++) { var w = num(D.goals['week' + i + '_rpm']); if (w != null) wk.push(['WEEK ' + i, w, '']); }
   /* The scale stretches to fit this month's weeks and the target, so week-to-week changes are easy to see. */
@@ -203,6 +205,22 @@ function renderRpm() {
   var y = function (v) { return Math.round(158 - (v - lo) / span * 96); };
   var pts = wk.map(function (w, i) { return { l: w[0], v: w[1], note: w[2], x: wk.length > 1 ? Math.round(80 + i * 417 / (wk.length - 1)) : 289, y: y(w[1]) }; });
   var chart = '';
+  if (multi) { /* one line per department across the weeks of the year */
+    var W = D.weeks, n = W.length, xs = W.map(function (_, i) { return n > 1 ? Math.round(70 + i * 380 / (n - 1)) : 289; }), all = [];
+    ['reefer', 'dryvan', 'flatbed'].forEach(function (k) { W.forEach(function (x) { if (num(x[k]) != null) all.push(num(x[k])); }); });
+    var mlo = Math.min.apply(null, all), mhi = Math.max.apply(null, all), msp = Math.max(0.1, mhi - mlo), my = function (v) { return Math.round(168 - (v - mlo) / msp * 134); }, svg = '', dots = '', ends = [];
+    ['reefer', 'dryvan', 'flatbed'].forEach(function (k) { var pts = []; W.forEach(function (x, i) { if (num(x[k]) != null) pts.push([xs[i], my(num(x[k])), num(x[k])]); }); if (!pts.length) return;
+      svg += '<polyline points="' + pts.map(function (q) { return q[0] + ',' + q[1]; }).join(' ') + '" fill="none" stroke="' + LINE[k] + '" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>';
+      pts.forEach(function (q, i) { dots += '<div style="position:absolute;left:' + q[0] + 'px;top:' + q[1] + 'px;width:' + (i === pts.length - 1 ? 16 : 10) + 'px;height:' + (i === pts.length - 1 ? 16 : 10) + 'px;transform:translate(-50%,-50%);border-radius:50%;background:' + LINE[k] + ';box-shadow:0 0 0 3px #0b1322"></div>'; });
+      var L = pts[pts.length - 1]; ends.push({ x: L[0], y: L[1], v: L[2], c: LINE[k] }); });
+    ends.sort(function (a, b) { return a.y - b.y; }); for (var e = 1; e < ends.length; e++) if (ends[e].y - ends[e - 1].y < 26) ends[e].y = ends[e - 1].y + 26;
+    chart = '<svg width="578" height="270" viewBox="0 0 578 270" aria-hidden="true" style="position:absolute;left:0;top:0">' + [0, 0.5, 1].map(function (f) { return '<line x1="0" x2="578" y1="' + (168 - f * 134) + '" y2="' + (168 - f * 134) + '" stroke="#22324d" stroke-width="1"/>'; }).join('') + svg + '</svg>' + dots +
+      ends.map(function (q) { return '<div style="position:absolute;left:' + (q.x + 16) + 'px;top:' + (q.y - 15) + 'px;font-size:24px;font-weight:600;color:' + q.c + '">$' + money(q.v) + '</div>'; }).join('') +
+      [0, 1].map(function (f) { return '<div class="muted" style="position:absolute;left:8px;top:' + (168 - f * 134 - 22) + 'px;font-size:15px">$' + money(mlo + f * msp) + '</div>'; }).join('') +
+      weekFooter(W, function (i) { return xs[i]; });
+    if ((params.get('chart') || CONFIG.CHART_STYLE) === '3d') chart = chart3D(W, LINE);
+    pts = []; /* skip the single-line chart below */
+  }
   if (pts.length) {
     var pl = [[0, pts[0].y]].concat(pts.map(function (q) { return [q.x, q.y]; }), [[578, pts[pts.length - 1].y]]);
     var px = function (q, d) { return q[0] + 'px ' + (q[1] + d) + 'px'; };
@@ -219,6 +237,41 @@ function renderRpm() {
     '<div class="col" style="gap:10px;margin-top:2px">' + depts + '</div><div style="position:absolute;left:0;bottom:0;width:578px;height:270px">' + chart + '</div>';
 }
 
+/* Under each week: its number, the company-wide change from the week before (all departments), and any holiday name. */
+function weekFooter(W, xAt) {
+  return W.map(function (x, i) { var px = xAt(i), d = i && num(x.rpm) != null && num(W[i - 1].rpm) != null ? num(x.rpm) - num(W[i - 1].rpm) : null;
+    return '<div class="muted" style="position:absolute;left:' + px + 'px;bottom:40px;width:100px;margin-left:-50px;text-align:center;font-size:19px;letter-spacing:.06em;line-height:1">' + esc(x.label) + '</div>' +
+      (d == null ? '' : '<div class="nowrap" style="position:absolute;left:' + px + 'px;bottom:20px;width:100px;margin-left:-50px;text-align:center;font-size:16px;font-weight:600;line-height:1;color:' + (d > 0.004 ? GREEN : d < -0.004 ? RED : '#c3cad8') + '">' + (d > 0.004 ? '▲ +$' + money(d) : d < -0.004 ? '▼ −$' + money(-d) : 'same') + '</div>') +
+      (x.note ? '<div style="position:absolute;left:' + px + 'px;bottom:3px;width:150px;margin-left:-75px;text-align:center;font-size:13px;font-weight:600;letter-spacing:.06em;line-height:1;color:#e8cf9a;white-space:nowrap">' + esc(String(x.note).toUpperCase()) + '</div>' : ''); }).join('');
+}
+/* Three department ribbons drawn in perspective: the highest-RPM department sits at the back so nothing is hidden. */
+function chart3D(W, LINE) {
+  var n = W.length, x0 = 54, dx = n > 1 ? 336 / (n - 1) : 0, zx = 22, zy = 19, y0 = 196, depth = 0.72, HGT = 92;
+  var S = ['reefer', 'dryvan', 'flatbed'].map(function (k) { var v = W.map(function (x) { return num(x[k]); }), ok = v.filter(function (q) { return q != null; }); return { k: k, v: v, avg: ok.length ? ok.reduce(function (a, b) { return a + b; }, 0) / ok.length : null }; }).filter(function (s) { return s.avg != null; });
+  S.sort(function (a, b) { return a.avg - b.avg; }); /* lowest in front */
+  var all = []; S.forEach(function (s) { s.v.forEach(function (q) { if (q != null) all.push(q); }); });
+  var lo = Math.min.apply(null, all), hi = Math.max.apply(null, all), sp = Math.max(0.1, hi - lo), hh = function (v) { return 14 + (v - lo) / sp * HGT; };
+  var P = function (i, r, h) { return [x0 + i * dx + r * zx, y0 - r * zy - h]; }, pt = function (q) { return q[0].toFixed(1) + ',' + q[1].toFixed(1); };
+  var R = S.length, o = '<svg width="578" height="270" viewBox="0 0 578 270" aria-hidden="true" style="position:absolute;left:0;top:0"><defs>' +
+    S.map(function (s) { var c = LINE[s.k]; return '<linearGradient id="w' + s.k + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + c + '" stop-opacity=".62"/><stop offset="1" stop-color="' + c + '" stop-opacity=".06"/></linearGradient>'; }).join('') +
+    '<filter id="glow" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="3.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>';
+  /* floor */
+  o += '<polygon points="' + [P(0, 0, 0), P(n - 1, 0, 0), P(n - 1, R, 0), P(0, R, 0)].map(pt).join(' ') + '" fill="rgba(201,163,92,.07)" stroke="rgba(201,163,92,.45)" stroke-width="1"/>';
+  for (var i = 0; i < n; i++) o += '<line x1="' + P(i, 0, 0)[0] + '" y1="' + P(i, 0, 0)[1] + '" x2="' + P(i, R, 0)[0] + '" y2="' + P(i, R, 0)[1] + '" stroke="rgba(201,163,92,.22)" stroke-width="1"/>';
+  for (var r = 1; r < R; r++) o += '<line x1="' + P(0, r, 0)[0] + '" y1="' + P(0, r, 0)[1] + '" x2="' + P(n - 1, r, 0)[0] + '" y2="' + P(n - 1, r, 0)[1] + '" stroke="rgba(201,163,92,.16)" stroke-width="1"/>';
+  var labels = '';
+  for (r = R - 1; r >= 0; r--) { var s = S[r], c = LINE[s.k], idx = []; s.v.forEach(function (q, i) { if (q != null) idx.push(i); }); if (!idx.length) continue;
+    var F = idx.map(function (i) { return P(i, r + 0.14, hh(s.v[i])); }), B = idx.map(function (i) { return P(i, r + 0.14 + depth, hh(s.v[i])); }), G = idx.map(function (i) { return P(i, r + 0.14, 0); });
+    o += '<polygon points="' + F.concat(G.slice().reverse()).map(pt).join(' ') + '" fill="url(#w' + s.k + ')"/>';                       /* front curtain */
+    var e = idx.length - 1; o += '<polygon points="' + [F[e], B[e], P(idx[e], r + 0.14 + depth, 0), G[e]].map(pt).join(' ') + '" fill="' + c + '" fill-opacity=".22"/>'; /* end cap */
+    for (var j = 0; j < idx.length - 1; j++) { var up = F[j + 1][1] < F[j][1]; o += '<polygon points="' + [F[j], F[j + 1], B[j + 1], B[j]].map(pt).join(' ') + '" fill="' + c + '" fill-opacity="' + (up ? 0.95 : 0.7) + '" stroke="' + c + '" stroke-width=".6"/>'; } /* top of the ribbon */
+    o += '<polyline points="' + F.map(pt).join(' ') + '" fill="none" stroke="#fff" stroke-opacity=".85" stroke-width="1.6" stroke-linejoin="round" filter="url(#glow)"/>';
+    idx.forEach(function (i, q) { o += '<circle cx="' + F[q][0].toFixed(1) + '" cy="' + F[q][1].toFixed(1) + '" r="' + (q === e ? 5 : 3.2) + '" fill="#fff"/>'; });
+    labels += '<div style="position:absolute;left:' + Math.min(B[e][0] + 10, 496) + 'px;top:' + ((F[e][1] + B[e][1]) / 2 - 15) + 'px;font-size:24px;font-weight:600;color:' + c + ';text-shadow:0 0 8px #060a12">$' + money(s.v[idx[e]]) + '</div>'; }
+  o += '</svg>' + labels;
+  o += weekFooter(W, function (i) { return P(i, 0, 0)[0]; });
+  return o;
+}
 function renderRight() {
   var goals = [['Loads booked', 'loads_booked_pct'], ['On-time delivery', 'on_time_pct']];
   $('goals').innerHTML = '<div class="title">TEAM GOALS</div>' + goals.map(function (x) { var p = Math.round(g(x[1], 0)); return '<div class="col" style="gap:8px"><div class="between"><div class="muted nowrap" style="font-size:22px;letter-spacing:.08em;text-transform:uppercase">' + x[0] + '</div><div style="font-size:36px;font-weight:500;line-height:1">' + p + '<span style="font-size:22px;color:#c9a35c">%</span></div></div><div class="bar"><i style="width:' + Math.min(100, p) + '%;background:#c9a35c"></i></div></div>'; }).join('');

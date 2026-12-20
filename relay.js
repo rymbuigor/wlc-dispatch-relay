@@ -149,11 +149,12 @@ async function pollAlvys() {
     for (const d of ['reefer', 'dryvan', 'flatbed']) if (rpm(A[d]) != null) G[d + '_rpm'] = rpm(A[d]);
     /* weekly RPM by week of the year, for the last CHART_WEEKS weeks, with holiday weeks named */
     const wanted = [], byWeek = {}, seenLoad = {}, hol = Object.assign({}, holidayWeeks(cur.year - 1), holidayWeeks(cur.year), holidayWeeks(cur.year + 1));
-    for (let i = CHART_WEEKS - 1; i >= 0; i--) { const w = weekOf(Date.now() - i * 7 * 86400e3); wanted.push(w); byWeek[w.key] = agg(); }
+    for (let i = CHART_WEEKS - 1; i >= 0; i--) { const w = weekOf(Date.now() - i * 7 * 86400e3); wanted.push(w); byWeek[w.key] = agg(); for (const dn of ['reefer', 'dryvan', 'flatbed', 'other']) byWeek[w.key + dn] = agg(); }
     for (const t of all) { const d = when(t.DeliveredAt || t.DeliveryDate); if (!isFinite(d) || d > Date.now() + 86400e3) continue; const b = byWeek[weekOf(d).key]; if (!b) continue;
       const key = t.LoadNumber || t.TripNumber || t.Id, first = !seenLoad[key]; seenLoad[key] = true; const rv = loadRev[t.LoadNumber] || { total: amt(t.TripValue), linehaul: amt(t.TripValue) };
-      const lm = miles(t.LoadedMileage), tm = miles(t.TotalMileage) || lm + miles(t.EmptyMileage); b.rev += first ? (RPM_REVENUE === 'linehaul' ? rv.linehaul : rv.total) : 0; b.mi += RPM_MILES === 'loaded' ? lm : tm; }
-    state.weeks = wanted.map((w) => ({ label: 'WK ' + w.week, rpm: rpm(byWeek[w.key]), note: hol[w.key] || '' }));
+      const lm = miles(t.LoadedMileage), tm = miles(t.TotalMileage) || lm + miles(t.EmptyMileage); const wRev = first ? (RPM_REVENUE === 'linehaul' ? rv.linehaul : rv.total) : 0, wMi = RPM_MILES === 'loaded' ? lm : tm, bd = byWeek[weekOf(d).key + dept(t)]; b.rev += wRev; b.mi += wMi; bd.rev += wRev; bd.mi += wMi; }
+    const byDept = String(cfg('CHART_DEPARTMENTS', 'on')).toLowerCase() === 'on'; /* three lines, one per department, when switched on */
+    state.weeks = wanted.map((w) => Object.assign({ label: 'WK ' + w.week, rpm: rpm(byWeek[w.key]), note: hol[w.key] || '' }, byDept ? { reefer: rpm(byWeek[w.key + 'reefer']), dryvan: rpm(byWeek[w.key + 'dryvan']), flatbed: rpm(byWeek[w.key + 'flatbed']) } : {}));
     if (total > 0) G.loaded_miles_pct = Math.round(loaded / total * 100);
     if (timed > 0) G.on_time_pct = Math.round(onTime / timed * 100);
     /* ----- operations picture: loads booked, trucks covered for the next 48 hours, trucks running late ----- */
