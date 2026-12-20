@@ -35,10 +35,11 @@ const dispName = (id) => (DISPATCHERS[id] && DISPATCHERS[id].name) || alvysUsers
 /* GOAL_PER_TRUCK = monthly gross goal for one truck. A dispatcher's goal is then that amount times the number of
    trucks they loaded this month. A truck shared by several dispatchers is split between them by their share of its trips. */
 const GOAL_PER_TRUCK = num(cfg('GOAL_PER_TRUCK', ''));
-const dispGoal = (id) => { const n = dispName(id), tr = state.dispTrucks[id] || 0;
+const goalFor = (id, tr) => { const n = dispName(id);
   return (DISPATCHERS[id] && DISPATCHERS[id].goal) || (n && GOAL_BY_NAME[n.toLowerCase()]) || (GOAL_PER_TRUCK && tr > 0 ? GOAL_PER_TRUCK * tr : null) || DEFAULT_GOAL || null; };
+const dispGoal = (id) => goalFor(id, state.dispTrucks[id] || 0);
 
-const state = { weeks: [], dispTrucks: {}, late: [], opsNote: '', trucks: [], legend: null, alvys: {}, board: [], weather: [], sheetGoals: {}, attention: [], seenDispatchers: {}, tripCount: 0,
+const state = { prevPct: {}, nowPct: {}, weeks: [], dispTrucks: {}, late: [], opsNote: '', trucks: [], legend: null, alvys: {}, board: [], weather: [], sheetGoals: {}, attention: [], seenDispatchers: {}, tripCount: 0,
   sources: { radar: { ok: false, note: 'starting' }, samsara: { ok: false, note: 'not set up' }, alvys: { ok: false, note: 'not set up' }, weather: { ok: false, note: 'starting' }, sheet: { ok: false, note: 'not set up' } } };
 const mark = (name, ok, note) => { state.sources[name] = { ok, note: note || '', at: new Date().toISOString() }; if (!ok) console.log('[' + name + '] ' + note); };
 
@@ -113,7 +114,7 @@ async function pollAlvys() {
   try {
     const now = new Date(), cur = localParts(now);
     const CHART_WEEKS = Math.min(8, Math.max(2, +cfg('CHART_WEEKS', 5)));
-    const start = new Date(Math.min(Date.UTC(cur.year, cur.month - 1, 1) - 36 * 3600e3, Date.now() - (CHART_WEEKS * 7 + 2) * 86400e3)), end = new Date(Date.UTC(cur.year, cur.month, 1) + 36 * 3600e3);
+    const start = new Date(Math.min(Date.UTC(cur.year, cur.month - 2, 1) - 36 * 3600e3, /* back to the start of last month, for the trend arrows */ Date.now() - (CHART_WEEKS * 7 + 2) * 86400e3)), end = new Date(Date.UTC(cur.year, cur.month, 1) + 36 * 3600e3);
     if (Date.now() - usersAt > 3600e3) { /* names for the leaderboard */
       try { const us = await alvysSearch('users', {}), map = {}; for (const x of us) { if (x.Id && x.Name) { map[x.Id] = x.Name; if (x.UserName) map[String(x.UserName).toLowerCase()] = x.Name; if (x.Email) map[String(x.Email).toLowerCase()] = x.Name; } }
         alvysUsers = map; usersAt = Date.now(); usersNote = us.length + ' Alvys users read'; }
@@ -184,7 +185,15 @@ async function pollAlvys() {
     state.alvys = G; state.tripCount = trips.length;
     state.seenDispatchers = {}; for (const id in disp) state.seenDispatchers[id] = disp[id].loads;
     state.dispTrucks = {}; for (const id in dispTruck) { let n = 0; for (const trk in dispTruck[id]) n += dispTruck[id][trk] / truckTrips[trk]; state.dispTrucks[id] = Math.round(n * 10) / 10; }
-    state.board = Object.keys(disp).filter((id) => id !== 'unassigned' && dispName(id) && dispGoal(id)).map((id) => [dispName(id), Math.round(disp[id].gross / dispGoal(id) * 100)]);
+    /* trend: the same dispatcher's % to goal last month, counted through the same day of the month */
+    const pm = cur.month === 1 ? { y: cur.year - 1, m: 12 } : { y: cur.year, m: cur.month - 1 }, pGross = {}, pTT = {}, pDT = {}, pSeen = {};
+    for (const t of all) { const dd = when(t.DeliveredAt || t.DeliveryDate); if (!isFinite(dd)) continue; const lp = localParts(new Date(dd)); if (lp.year !== pm.y || lp.month !== pm.m || lp.day > cur.day) continue;
+      const key = t.LoadNumber || t.TripNumber || t.Id, first = !pSeen[key]; pSeen[key] = true; const rv = loadRev[t.LoadNumber] || { total: amt(t.TripValue) };
+      const id = t.DispatcherId || t.DispatchedBy || 'unassigned'; pGross[id] = (pGross[id] || 0) + (first ? rv.total : 0);
+      const trk = t.Truck && t.Truck.Id; if (trk) { pTT[trk] = (pTT[trk] || 0) + 1; (pDT[id] = pDT[id] || {})[trk] = (pDT[id][trk] || 0) + 1; } }
+    state.prevPct = {}; for (const id in pGross) { let n = 0; for (const trk in pDT[id] || {}) n += pDT[id][trk] / pTT[trk]; const g = goalFor(id, n); if (g) state.prevPct[id] = Math.round(pGross[id] / g * 100); }
+    state.nowPct = {};
+    state.board = Object.keys(disp).filter((id) => id !== 'unassigned' && dispName(id) && dispGoal(id)).map((id) => { const pct = Math.round(disp[id].gross / dispGoal(id) * 100); state.nowPct[id] = pct; return [dispName(id), pct, state.prevPct[id] != null ? pct - state.prevPct[id] : null]; });
     mark('alvys', true, trips.length + ' delivered trips this month');
   } catch (e) { alvysToken = null; mark('alvys', false, String(e.message || e)); }
 }
@@ -282,7 +291,7 @@ function statusText() {
   L.push('', 'RPM formula: ' + RPM_REVENUE + ' revenue / ' + RPM_MILES + ' miles.  Month rule: delivered this month (' + TZ + ').');
   L.push('Gross goal set: ' + (num(cfg('GROSS_GOAL', '')) ? 'yes' : 'NO - company gross % will not show'), '', 'Dispatchers in Alvys this month' + (usersNote ? '  (' + usersNote + ')' : '') + ':');
   for (const id in state.seenDispatchers) { const n = dispName(id), g = dispGoal(id);
-    L.push('  ' + String(n || id).padEnd(38) + String(state.seenDispatchers[id]).padStart(4) + ' loads  ' + String((state.dispTrucks[id] || 0).toFixed(1)).padStart(5) + ' trucks   ' + (id === 'unassigned' ? 'trips with no dispatcher' : !n ? 'no name found: add  ' + id + '=Name:goal  to DISPATCHERS' : g ? 'on the leaderboard' : 'no goal yet: set GOAL_PER_TRUCK or DISPATCHER_GOAL, or add  ' + n + ':goal  to DISPATCHERS')); }
+    L.push('  ' + String(n || id).padEnd(38) + String(state.seenDispatchers[id]).padStart(4) + ' loads  ' + String((state.dispTrucks[id] || 0).toFixed(1)).padStart(5) + ' trucks   ' + (state.nowPct[id] != null ? String(state.nowPct[id]).padStart(4) + '% now, ' + (state.prevPct[id] != null ? state.prevPct[id] + '% by this day last month   ' : 'no trips by this day last month   ') : '') + (id === 'unassigned' ? 'trips with no dispatcher' : !n ? 'no name found: add  ' + id + '=Name:goal  to DISPATCHERS' : g ? 'on the leaderboard' : 'no goal yet: set GOAL_PER_TRUCK or DISPATCHER_GOAL, or add  ' + n + ':goal  to DISPATCHERS')); }
   L.push('', 'Leaderboard goal: ' + (GOAL_PER_TRUCK ? 'GOAL_PER_TRUCK x trucks loaded this month (a shared truck is split by trips)' : DEFAULT_GOAL ? 'the same DISPATCHER_GOAL for everyone' : 'not set') + '. A goal written for a person in DISPATCHERS wins.');
   L.push('', 'Change these under Environment in Render (or settings.env on your own computer).');
   return L.join('\n') + '\n';
