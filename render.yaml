@@ -1,0 +1,36 @@
+# Render Blueprint for the WLC dispatch wall relay.
+# Secrets are NOT stored here: Render asks for each "sync: false" value when you create the service.
+services:
+  - type: web
+    name: wlc-dispatch-relay
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: SAMSARA_TOKEN
+        sync: false
+      - key: ALVYS_CLIENT_ID
+        sync: false
+      - key: ALVYS_CLIENT_SECRET
+        sync: false
+      - key: GROSS_GOAL
+        sync: false
+      - key: DISPATCHERS
+        sync: false
+      - key: SHEET_ID
+        sync: false
+      - key: CONTACT_EMAIL
+        sync: false
+      - key: ACCESS_KEY
+        generateValue: true
+      - key: RPM_REVENUE
+        value: total
+      - key: RPM_MILES
+        value: all
+      - key: LOADED_MILES_TARGET
+        value: "93"
+      - key: TIMEZONE
+        value: America/Chicago

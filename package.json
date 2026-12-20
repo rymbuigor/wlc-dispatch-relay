@@ -1,0 +1,9 @@
+{
+  "name": "wlc-dispatch-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Relay for the WLC Group dispatch room TV wall: Samsara GPS, Alvys RPM and gross, weather alerts.",
+  "main": "relay.js",
+  "scripts": { "start": "node relay.js" },
+  "engines": { "node": ">=18" }
+}
