@@ -248,7 +248,7 @@ async function pollRadar() {
     (await Promise.all(jobs)).filter(Boolean).sort((a, b) => a.k - b.k).forEach((f) => frames.push(f));
   }
   if (frames.length) radar.frames = frames;
-  mark('radar', frames.length > 0 && !problems.length, frames.length + ' pictures' + (radar.run ? ', forecast run ' + radar.run : '') + (problems.length ? ' | ' + problems.slice(0, 3).join(' | ') : ''));
+  mark('radar', frames.length > 0, /* a few missing forecast hours do not take the radar off the wall */ frames.length + ' pictures' + (radar.run ? ', forecast run ' + radar.run : '') + (problems.length ? ' | ' + problems.slice(0, 3).join(' | ') : ''));
 }
 
 /* ---------- Google Sheet: the fleet manager's attention list, targets and manual numbers ---------- */
