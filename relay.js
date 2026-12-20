@@ -232,6 +232,15 @@ http.createServer((req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*'); res.setHeader('Cache-Control', 'no-store');
   if (u.pathname === '/healthz') { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('ok\n'); }
   /* the wall page itself, so a player can simply open  https://THIS-RELAY/wall/?key=...  */
+  /* The key can come in the address (?key=...) or from this browser's saved cookie. A correct key in the address is
+     remembered for a year, so the plain address works on that device afterwards. */
+  const cookie = (String(req.headers.cookie || '').match(/(?:^|;\s*)wlc_key=([^;]+)/) || [])[1], given = u.searchParams.get('key');
+  const authed = !key || given === key || (cookie && decodeURIComponent(cookie) === key);
+  if (key && given === key) res.setHeader('Set-Cookie', 'wlc_key=' + encodeURIComponent(key) + '; Max-Age=31536000; Path=/; HttpOnly; SameSite=Lax' + (req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''));
+  const askKey = () => { res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WLC dispatch wall</title><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#060a12;color:#f3ecdc;font-family:Georgia,serif"><form method="get" style="width:min(520px,90vw);display:flex;flex-direction:column;gap:16px"><div style="font-size:28px;letter-spacing:.12em;color:#e8cf9a">WLC GROUP · DISPATCH WALL</div><label for="k" style="font-size:17px;color:#c3cad8">' + (given ? 'That key was not accepted. ' : '') + 'Paste the access key (ACCESS_KEY in Render, under Environment). This device will remember it.</label><input id="k" name="key" type="password" autocomplete="off" autofocus required style="font-size:20px;padding:12px;background:#0b1322;color:#f3ecdc;border:1px solid #c9a35c"><button style="font-size:18px;padding:12px;background:#c9a35c;color:#060a12;border:0;cursor:pointer">Open</button></form></body>'); };
+  const wantsPage = u.pathname === '/' || u.pathname === '/wall' || u.pathname === '/wall/' || u.pathname === '/wall/index.html';
+  if (!authed && wantsPage) return askKey();
   if (u.pathname === '/wall') { res.writeHead(302, { Location: '/wall/' + u.search }); return res.end(); }
   if (u.pathname.startsWith('/wall/')) {
     const rel = u.pathname.slice(6) || 'index.html', file = path.join(__dirname, 'public', path.normalize(rel).replace(/^(\.\.[\/\\])+/, ''));
@@ -239,12 +248,13 @@ http.createServer((req, res) => {
     const type = { '.html': 'text/html; charset=utf-8', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' }[path.extname(file)] || 'application/octet-stream';
     res.writeHead(200, { 'Content-Type': type }); return fs.createReadStream(file).pipe(res);
   }
-  if (key && u.searchParams.get('key') !== key) { res.writeHead(403, { 'Content-Type': 'text/plain' }); return res.end('Key required\n'); }
+  if (!authed) { res.writeHead(403, { 'Content-Type': 'text/plain' }); return res.end('Key required\n'); }
   if (u.pathname === '/radar/meta.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ box: RADAR_BOX, w: RADAR_W, h: RADAR_H, frames: radar.frames.map((f, i) => ({ i, label: f.label, t: f.t })) })); }
   const rm = u.pathname.match(/^\/radar\/(\d+)\.png$/);
   if (rm) { const f = radar.frames[+rm[1]]; if (!f) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('No such radar picture\n'); } res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(f.png); }
   if (u.pathname === '/dispatch.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(feed())); }
-  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(statusText());
+  if (u.pathname !== '/') { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found\n'); }
+  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(statusText() + '\nThe wall: /wall/\n');
 }).listen(PORT, () => console.log('Relay running. Feed: http://localhost:' + PORT + '/dispatch.json   Status: http://localhost:' + PORT + '/'));
 
 const every = (fn, sec) => { const run = () => fn().catch((e) => console.log(e)); run(); setInterval(run, sec * 1000); };
