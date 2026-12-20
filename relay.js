@@ -35,7 +35,7 @@ const dispName = (id) => (DISPATCHERS[id] && DISPATCHERS[id].name) || alvysUsers
 const dispGoal = (id) => { const n = dispName(id); return (DISPATCHERS[id] && DISPATCHERS[id].goal) || (n && GOAL_BY_NAME[n.toLowerCase()]) || DEFAULT_GOAL || null; };
 
 const state = { trucks: [], legend: null, alvys: {}, board: [], weather: [], sheetGoals: {}, attention: [], seenDispatchers: {}, tripCount: 0,
-  sources: { samsara: { ok: false, note: 'not set up' }, alvys: { ok: false, note: 'not set up' }, weather: { ok: false, note: 'starting' }, sheet: { ok: false, note: 'not set up' } } };
+  sources: { radar: { ok: false, note: 'starting' }, samsara: { ok: false, note: 'not set up' }, alvys: { ok: false, note: 'not set up' }, weather: { ok: false, note: 'starting' }, sheet: { ok: false, note: 'not set up' } } };
 const mark = (name, ok, note) => { state.sources[name] = { ok, note: note || '', at: new Date().toISOString() }; if (!ok) console.log('[' + name + '] ' + note); };
 
 async function getJSON(url, opt) {
@@ -149,6 +149,44 @@ async function pollWeather() {
   } catch (e) { mark('weather', false, String(e.message || e)); }
 }
 
+/* ---------- Weather radar: newest real radar picture, then the HRRR forecast model for the next hours ----------
+   Pictures come from the Iowa Environmental Mesonet's public map services (NEXRAD mosaic and NOAA HRRR simulated radar).
+   The relay fetches them so the wall can load them from one place. */
+const IEM = cfg('IEM_BASE', 'https://mesonet.agron.iastate.edu'), RADAR_HOURS = Math.min(17, Math.max(0, +cfg('RADAR_HOURS', 12)));
+const RADAR_BOX = [-126, 23, -66, 50], RADAR_W = 1200, RADAR_H = 540;
+const wms = (cgi, layer) => IEM + cgi + '?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=' + layer + '&STYLES=&SRS=EPSG:4326&BBOX=' + RADAR_BOX.join(',') + '&WIDTH=' + RADAR_W + '&HEIGHT=' + RADAR_H + '&FORMAT=image/png&TRANSPARENT=TRUE';
+const radar = { frames: [], run: null };
+async function getPNG(url) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 45000);
+  try { const res = await fetch(url, { signal: ctl.signal, headers: { 'User-Agent': 'WLC-Group-dispatch-wall (' + cfg('CONTACT_EMAIL', 'dispatch wall') + ')' } });
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    if (buf.length < 8 || buf.readUInt32BE(0) !== 0x89504e47) throw new Error('not a picture: ' + buf.toString('utf8', 0, 120).replace(/\s+/g, ' '));
+    return buf; } finally { clearTimeout(t); }
+}
+const findKey = (o, k) => { if (!o || typeof o !== 'object') return null; if (o[k]) return o[k]; for (const x of Object.values(o)) { const v = findKey(x, k); if (v) return v; } return null; };
+async function pollRadar() {
+  if (String(cfg('RADAR', 'on')).toLowerCase() === 'off') return;
+  const frames = [], problems = [];
+  try { frames.push({ label: 'Now', t: new Date().toISOString(), png: await getPNG(cfg('RADAR_NOW_URL', wms('/cgi-bin/wms/nexrad/n0q.cgi', 'nexrad-n0q-900913'))) }); }
+  catch (e) { problems.push('current radar: ' + String(e.message || e).slice(0, 100)); }
+  if (RADAR_HOURS > 0) {
+    let init = null;
+    try { const v = findKey(await getJSON(IEM + '/data/gis/images/4326/hrrr/refd_1080.json'), 'model_init_utc'); if (v) init = Date.parse(/Z|[+-]\d\d:?\d\d$/.test(v) ? v : v + 'Z'); } catch (e) { /* fall back to an estimate */ }
+    if (!init || !isFinite(init)) init = Math.floor((Date.now() - 100 * 60000) / 3600e3) * 3600e3;
+    radar.run = new Date(init).toISOString();
+    const jobs = [];
+    for (let k = 1; k <= RADAR_HOURS; k++) {
+      const min = Math.round((Date.now() + k * 3600e3 - init) / 900e3) * 15; if (min < 0 || min > 1080) continue;
+      const layer = 'refd_' + String(min).padStart(4, '0');
+      jobs.push(getPNG(cfg('RADAR_FORECAST_URL', wms('/cgi-bin/wms/hrrr/refd.cgi', '{layer}')).replace('{layer}', layer)).then((png) => ({ k, label: '+' + k + ' h', t: new Date(Date.now() + k * 3600e3).toISOString(), png }), (e) => { problems.push('forecast +' + k + 'h: ' + String(e.message || e).slice(0, 80)); return null; }));
+    }
+    (await Promise.all(jobs)).filter(Boolean).sort((a, b) => a.k - b.k).forEach((f) => frames.push(f));
+  }
+  if (frames.length) radar.frames = frames;
+  mark('radar', frames.length > 0 && !problems.length, frames.length + ' pictures' + (radar.run ? ', forecast run ' + radar.run : '') + (problems.length ? ' | ' + problems.slice(0, 3).join(' | ') : ''));
+}
+
 /* ---------- Google Sheet: the fleet manager's attention list, targets and manual numbers ---------- */
 function parseCSV(t) { const rows = []; let row = [], cur = '', q = false;
   for (let i = 0; i < t.length; i++) { const ch = t[i];
@@ -202,6 +240,9 @@ http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': type }); return fs.createReadStream(file).pipe(res);
   }
   if (key && u.searchParams.get('key') !== key) { res.writeHead(403, { 'Content-Type': 'text/plain' }); return res.end('Key required\n'); }
+  if (u.pathname === '/radar/meta.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ box: RADAR_BOX, w: RADAR_W, h: RADAR_H, frames: radar.frames.map((f, i) => ({ i, label: f.label, t: f.t })) })); }
+  const rm = u.pathname.match(/^\/radar\/(\d+)\.png$/);
+  if (rm) { const f = radar.frames[+rm[1]]; if (!f) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('No such radar picture\n'); } res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(f.png); }
   if (u.pathname === '/dispatch.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(feed())); }
   res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(statusText());
 }).listen(PORT, () => console.log('Relay running. Feed: http://localhost:' + PORT + '/dispatch.json   Status: http://localhost:' + PORT + '/'));
@@ -210,4 +251,5 @@ const every = (fn, sec) => { const run = () => fn().catch((e) => console.log(e))
 every(pollSamsara, +cfg('SAMSARA_SECONDS', 30));
 every(pollSheet, 60);
 every(pollAlvys, +cfg('ALVYS_MINUTES', 10) * 60);
-setTimeout(() => every(pollWeather, 300), 8000); /* after the first truck positions arrive */
+setTimeout(() => every(pollWeather, 300), 8000);
+every(pollRadar, +cfg('RADAR_MINUTES', 10) * 60); /* after the first truck positions arrive */
