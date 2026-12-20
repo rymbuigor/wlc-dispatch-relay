@@ -100,7 +100,7 @@ var CITY = {"San Francisco":[144,355],"Sacramento":[172,337],"Salt Lake City":[4
 var LABELS = ['Chicago','Dallas','Atlanta','Los Angeles','New York','Seattle','Denver','Kansas City','Memphis','Houston','Miami','Salt Lake City','Phoenix','Minneapolis','Laredo','Nashville'];
 var TRUCKS = [{"x":468,"y":324,"s":0},{"x":792,"y":330,"s":0},{"x":1013,"y":306,"s":0},{"x":1193,"y":298,"s":1},{"x":830,"y":270,"s":0},{"x":641,"y":382,"s":0},{"x":860,"y":407,"s":0},{"x":1028,"y":362,"s":2},{"x":562,"y":513,"s":0},{"x":792,"y":523,"s":0},{"x":950,"y":499,"s":0},{"x":417,"y":496,"s":1},{"x":375,"y":566,"s":0},{"x":597,"y":654,"s":0},{"x":851,"y":682,"s":0},{"x":783,"y":599,"s":0},{"x":1026,"y":555,"s":0},{"x":1175,"y":496,"s":0},{"x":1141,"y":625,"s":1},{"x":684,"y":726,"s":0},{"x":736,"y":554,"s":0},{"x":808,"y":363,"s":2},{"x":1039,"y":526,"s":0},{"x":1043,"y":334,"s":0},{"x":998,"y":448,"s":0},{"x":906,"y":465,"s":0},{"x":929,"y":355,"s":0},{"x":193,"y":414,"s":0},{"x":867,"y":248,"s":1},{"x":833,"y":452,"s":0},{"x":339,"y":414,"s":0},{"x":530,"y":441,"s":0}]; /* sample truck positions until Samsara is connected */
 var RED = '#ff5c5c', GREEN = '#5fd08a', GOLD = '#c9a35c';
-var REASON = { repair: '#ff5c5c', redirect: '#5ed3e6', late: '#f0883c', hours: '#b79cff' };
+var REASON = { repair: '#4f9dff', redirect: '#ff5c5c', late: '#f0883c', hours: '#b79cff' };
 var LEVEL = { warning: '#f0883c', advisory: '#6fb1ff', clear: '#7fd6a4' };
 
 /* Sample data, replaced by the sheet when it loads. */
@@ -112,7 +112,7 @@ var D = {
     trucks_on_road: 32, loaded: 26, available: 4, delayed: 2 },
   attention: [
     { unit: '214', reason: 'Repair', text: 'Shop at 2 PM', near: 'Memphis' },
-    { unit: '187', reason: 'Redirect', text: 'To Chicago yard · New load', near: 'Joliet' },
+    { unit: '187', reason: 'Redirect', text: 'New load', near: 'Memphis', to: 'Chicago' },
     { unit: '302', reason: 'Late', text: 'ETA +2 hrs', near: 'Columbus' },
     { unit: '156', reason: 'Hours', text: '45 min left', near: 'Phoenix' }],
   board: [['Dispatcher 01', 92], ['Dispatcher 02', 81], ['Dispatcher 03', 74], ['Dispatcher 04', 66], ['Dispatcher 05', 58]],
@@ -151,12 +151,17 @@ function renderMap() {
   var col = ['#e8cf9a', '#6fb1ff', '#f0883c'], halo = ['rgba(232,207,154,.22)', 'rgba(111,177,255,.22)', 'rgba(240,136,60,.25)'], h = '';
   (LIVE.trucks || TRUCKS).forEach(function (t) { h += '<div class="truck" style="left:' + t.x + 'px;top:' + t.y + 'px;background:' + col[t.s] + ';box-shadow:0 0 0 5px ' + halo[t.s] + ',0 0 18px ' + col[t.s] + '"></div>'; });
   LABELS.forEach(function (n) { var p = CITY[n]; h += '<div class="city" style="left:' + p[0] + 'px;top:' + p[1] + 'px"><i></i>' + esc(n) + '</div>'; });
+  var routes = '';
   D.attention.forEach(function (a) {
-    var gps = project(a.lon, a.lat), p = gps || cityXY(a.near); if (!p) return; if (gps) p = [p[0] - 26, p[1] - 22];
+    var gps = project(a.lon, a.lat), p = gps || cityXY(a.near), dest = a.to ? cityXY(a.to) : null;
+    if (dest) { var cR = REASON.redirect, from = p ? [p[0] + (gps ? 0 : 26), p[1] + (gps ? 0 : 22)] : null;
+      if (from) routes += '<line x1="' + from[0] + '" y1="' + from[1] + '" x2="' + dest[0] + '" y2="' + dest[1] + '" stroke="' + cR + '" stroke-width="3" stroke-dasharray="10 8" stroke-linecap="round"/>';
+      routes += '<rect x="' + (dest[0] - 8) + '" y="' + (dest[1] - 8) + '" width="16" height="16" transform="rotate(45 ' + dest[0] + ' ' + dest[1] + ')" fill="' + cR + '" stroke="#060a12" stroke-width="2"/>'; }
+    if (!p) return; if (gps) p = [p[0] - 26, p[1] - 22];
     var c = REASON[String(a.reason).toLowerCase()] || GOLD, left = p[0] > 1150;
     h += '<div class="alert" style="left:' + (p[0] + 26) + 'px;top:' + (p[1] + 22) + 'px"><div class="pulse" style="border-color:' + c + '"></div><div class="ring" style="border-color:' + c + '"></div><div class="dot" style="background:' + c + '"></div><div class="chip" style="background:' + c + ';' + (left ? 'right:24px' : 'left:24px') + ';top:-14px">' + esc(a.unit) + '</div></div>';
   });
-  $('mapLayer').innerHTML = h;
+  $('mapLayer').innerHTML = (routes ? '<svg width="1400" height="840" viewBox="0 0 1400 840" aria-hidden="true" style="position:absolute;left:0;top:0">' + routes + '</svg>' : '') + h;
 }
 
 function renderAttention() {
@@ -166,7 +171,7 @@ function renderAttention() {
   var h = '<div style="display:flex;align-items:center;justify-content:space-between"><div style="font-size:22px;letter-spacing:.12em;color:#c9a35c;white-space:nowrap">NEEDS ATTENTION' + (pages > 1 ? ' <span class="muted" style="letter-spacing:.04em">' + (state.page + 1) + '/' + pages + '</span>' : '') + '</div><div style="font-size:60px;font-weight:500;line-height:1;color:' + (list.length ? RED : GREEN) + '">' + list.length + '</div></div>';
   if (!list.length) h += '<div class="arow"><div style="font-size:24px;color:' + GREEN + '">ALL TRUCKS CLEAR</div></div>';
   shown.forEach(function (a) {
-    var c = REASON[String(a.reason).toLowerCase()] || GOLD, detail = [a.near ? 'Near ' + a.near : '', a.text].filter(Boolean).join(' · ');
+    var c = REASON[String(a.reason).toLowerCase()] || GOLD, detail = (a.to ? [(a.near ? a.near + ' → ' : 'To ') + a.to, a.text] : [a.near ? 'Near ' + a.near : '', a.text]).filter(Boolean).join(' · ');
     h += '<div class="arow"><div style="display:flex;align-items:center;justify-content:space-between;gap:12px"><div class="nowrap" style="font-size:26px;font-weight:600">UNIT ' + esc(a.unit) + '</div><div class="tag" style="border-color:' + c + ';color:' + c + '">' + esc(String(a.reason).toUpperCase()) + '</div></div><div class="muted nowrap" style="font-size:18px;letter-spacing:.04em;overflow:hidden;text-overflow:ellipsis">' + esc(detail) + '</div></div>';
   });
   $('attention').innerHTML = h;
@@ -266,7 +271,7 @@ function load() {
   Promise.all([tab('Attention'), tab('Goals'), tab('Leaderboard'), tab('Weather')]).then(function (r) {
     var goals = {}; r[1].forEach(function (x) { if (x[0] && num(x[1]) != null) goals[x[0].toLowerCase()] = x[1]; });
     D = {
-      attention: r[0].filter(function (x) { return x[0] && !/^example/i.test(x[0]) && yes(x[4]); }).map(function (x) { return { unit: x[0], reason: x[1] || 'Repair', text: x[2] || '', near: x[3] || '' }; }),
+      attention: r[0].filter(function (x) { return x[0] && !/^example/i.test(x[0]) && yes(x[4]); }).map(function (x) { var rd = /redirect/i.test(x[1] || ''); return { unit: x[0], reason: x[1] || 'Repair', text: x[2] || '', near: rd ? '' : (x[3] || ''), to: rd ? (x[3] || '') : '' }; }),
       goals: goals,
       board: r[2].filter(function (x) { return x[0] && num(x[1]) != null; }).map(function (x) { return [x[0], num(x[1])]; }),
       weather: r[3].filter(function (x) { return x[0] || x[1]; }).map(function (x) { return [x[0], x[1], x[2] || 'Advisory']; })

@@ -277,9 +277,13 @@ function feed() {
   const byName = {}; state.trucks.forEach((t) => { byName[t.n.toLowerCase()] = t; });
   const flagged = {}; state.attention.forEach((a) => { flagged[String(a.unit).toLowerCase()] = true; });
   const autoLate = String(cfg('AUTO_LATE', 'on')).toLowerCase() === 'off' ? [] : state.late.filter((l) => !flagged[String(l.unit).toLowerCase()]).map((l) => ({ unit: l.unit, reason: 'Late', text: l.text, near: '' }));
-  const attention = state.attention.concat(autoLate).map((a) => { const t = byName[String(a.unit).toLowerCase()]; if (!t) return a;
+  /* A redirect row: the fleet manager types only where the truck should go (the sheet's city column);
+     where it is now comes from Samsara. For other rows the city column is only a fallback location. */
+  const attention = state.attention.concat(autoLate).map((a) => { const t = byName[String(a.unit).toLowerCase()], redirect = /redirect/i.test(a.reason || '');
+    const o = Object.assign({}, a); if (redirect) { o.to = a.near; o.near = ''; }
+    if (!t) return o;
     const parts = String(t.w).split(',').map((s) => s.trim()), st = stateOf(t.w), city = parts.length >= 2 ? parts[parts.length - 2] : '';
-    return Object.assign({}, a, { lat: t.lat, lon: t.lon, near: city && st ? city + ', ' + st : a.near }); });
+    o.lat = t.lat; o.lon = t.lon; if (city && st) o.near = city + ', ' + st; return o; });
   return { updated: new Date().toISOString(), sources: state.sources, trucks: state.sources.samsara.at ? state.trucks.map((t) => ({ n: t.n, lat: t.lat, lon: t.lon, s: t.s })) : null,
     weeks: state.weeks,
     legend: state.legend && state.sources.alvys.ok ? state.legend.concat([['Running late', state.late.length, '#f0883c']]) : state.legend, goals, board: state.board, weather: state.sources.weather.at ? state.weather : null, attention: state.sources.sheet.at || state.sources.alvys.at ? attention : null };
