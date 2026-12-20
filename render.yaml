@@ -22,6 +22,8 @@ services:
         sync: false
       - key: DISPATCHER_GOAL
         sync: false
+      - key: GOAL_PER_TRUCK
+        sync: false
       - key: LOADS_GOAL
         sync: false
       - key: SHEET_ID

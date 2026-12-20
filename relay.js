@@ -38,7 +38,7 @@ const GOAL_PER_TRUCK = num(cfg('GOAL_PER_TRUCK', ''));
 const dispGoal = (id) => { const n = dispName(id), tr = state.dispTrucks[id] || 0;
   return (DISPATCHERS[id] && DISPATCHERS[id].goal) || (n && GOAL_BY_NAME[n.toLowerCase()]) || (GOAL_PER_TRUCK && tr > 0 ? GOAL_PER_TRUCK * tr : null) || DEFAULT_GOAL || null; };
 
-const state = { dispTrucks: {}, late: [], opsNote: '', trucks: [], legend: null, alvys: {}, board: [], weather: [], sheetGoals: {}, attention: [], seenDispatchers: {}, tripCount: 0,
+const state = { weeks: [], dispTrucks: {}, late: [], opsNote: '', trucks: [], legend: null, alvys: {}, board: [], weather: [], sheetGoals: {}, attention: [], seenDispatchers: {}, tripCount: 0,
   sources: { radar: { ok: false, note: 'starting' }, samsara: { ok: false, note: 'not set up' }, alvys: { ok: false, note: 'not set up' }, weather: { ok: false, note: 'starting' }, sheet: { ok: false, note: 'not set up' } } };
 const mark = (name, ok, note) => { state.sources[name] = { ok, note: note || '', at: new Date().toISOString() }; if (!ok) console.log('[' + name + '] ' + note); };
 
@@ -89,6 +89,15 @@ async function alvysSearch(what, body) {
 const localParts = (d) => { const p = {}; new Intl.DateTimeFormat('en-US', { timeZone: TZ, year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(d).forEach((x) => { p[x.type] = +x.value; }); return p; };
 const miles = (m) => { if (!m || !m.Distance) return 0; const v = +m.Distance.Value || 0, u = String(m.Distance.UnitOfMeasure || 'Miles').toLowerCase(); return u.startsWith('kilo') ? v * 0.621371 : u.startsWith('meter') ? v / 1609.344 : u.startsWith('feet') ? v / 5280 : v; };
 const amt = (a) => (a && +a.Amount) || 0;
+/* Weeks of the year, numbered 1 to 52 (or 53) the ISO way: a week runs Monday to Sunday and week 1 holds the year's first Thursday. */
+function weekOfYMD(y, m, d) { const t = new Date(Date.UTC(y, m - 1, d)), dow = (t.getUTCDay() + 6) % 7; t.setUTCDate(t.getUTCDate() - dow + 3);
+  const yr = t.getUTCFullYear(), w1 = new Date(Date.UTC(yr, 0, 4)), week = 1 + Math.round(((t - w1) / 86400000 - 3 + ((w1.getUTCDay() + 6) % 7)) / 7); return { year: yr, week, key: yr + '-' + week }; }
+const weekOf = (ms) => { const p = localParts(new Date(ms)); return weekOfYMD(p.year, p.month, p.day); };
+function holidayWeeks(year) { /* week key -> holiday name, for the major US holidays */
+  const nth = (m, dow, n) => { const f = new Date(Date.UTC(year, m - 1, 1)).getUTCDay(); return 1 + ((dow - f + 7) % 7) + 7 * (n - 1); };
+  const lastMon = (m) => { const e = new Date(Date.UTC(year, m, 0)); return e.getUTCDate() - ((e.getUTCDay() + 6) % 7); };
+  const out = {}; [['New Year', 1, 1], ['Memorial Day', 5, lastMon(5)], ['July 4th', 7, 4], ['Labor Day', 9, nth(9, 1, 1)], ['Thanksgiving', 11, nth(11, 4, 4)], ['Christmas', 12, 25]]
+    .forEach((h) => { out[weekOfYMD(year, h[1], h[2]).key] = h[0]; }); return out; }
 /* Alvys gives some times without a time zone. Those are read as local time in TIMEZONE. */
 function when(s) { if (!s) return NaN; s = String(s); if (/Z$|[+-]\d\d:?\d\d$/.test(s)) return Date.parse(s);
   const u = Date.parse(s.replace(' ', 'T') + 'Z'); if (!isFinite(u)) return NaN;
@@ -103,7 +112,8 @@ async function pollAlvys() {
   if (!cfg('ALVYS_CLIENT_ID', '') || !cfg('ALVYS_CLIENT_SECRET', '')) return;
   try {
     const now = new Date(), cur = localParts(now);
-    const start = new Date(Date.UTC(cur.year, cur.month - 1, 1) - 36 * 3600e3), end = new Date(Date.UTC(cur.year, cur.month, 1) + 36 * 3600e3);
+    const CHART_WEEKS = Math.min(8, Math.max(2, +cfg('CHART_WEEKS', 5)));
+    const start = new Date(Math.min(Date.UTC(cur.year, cur.month - 1, 1) - 36 * 3600e3, Date.now() - (CHART_WEEKS * 7 + 2) * 86400e3)), end = new Date(Date.UTC(cur.year, cur.month, 1) + 36 * 3600e3);
     if (Date.now() - usersAt > 3600e3) { /* names for the leaderboard */
       try { const us = await alvysSearch('users', {}), map = {}; for (const x of us) { if (x.Id && x.Name) { map[x.Id] = x.Name; if (x.UserName) map[String(x.UserName).toLowerCase()] = x.Name; if (x.Email) map[String(x.Email).toLowerCase()] = x.Name; } }
         alvysUsers = map; usersAt = Date.now(); usersNote = us.length + ' Alvys users read'; }
@@ -112,7 +122,7 @@ async function pollAlvys() {
     const all = await alvysSearch('trips', { IncludeDeleted: false, Status: DELIVERED, DeliveryDateRange: { Start: start.toISOString(), End: end.toISOString() } });
     const trips = all.filter((t) => { const d = when(t.DeliveredAt || t.DeliveryDate); if (!isFinite(d)) return false; const p = localParts(new Date(d)); return p.year === cur.year && p.month === cur.month; });
     /* revenue comes from the load (counted once per load); miles from its trips */
-    const loadNos = [...new Set(trips.map((t) => t.LoadNumber).filter(Boolean))], loadRev = {};
+    const loadNos = [...new Set(all.map((t) => t.LoadNumber).filter(Boolean))], loadRev = {};
     for (let i = 0; i < loadNos.length; i += 150) {
       const loads = await alvysSearch('loads', { IncludeDeleted: false, LoadNumbers: loadNos.slice(i, i + 150) });
       for (const l of loads) if (l.LoadNumber) loadRev[l.LoadNumber] = { total: amt(l.CustomerRate) || amt(l.Linehaul) + amt(l.FuelSurcharge) + amt(l.CustomerAccessorials), linehaul: amt(l.Linehaul) };
@@ -136,7 +146,13 @@ async function pollAlvys() {
     if (goal) G.gross_pct = Math.round(A.all.gross / goal * 100);
     if (rpm(A.all) != null) G.rpm_month = rpm(A.all);
     for (const d of ['reefer', 'dryvan', 'flatbed']) if (rpm(A[d]) != null) G[d + '_rpm'] = rpm(A[d]);
-    for (let w = 1; w <= 5; w++) G['week' + w + '_rpm'] = weeks[w] && rpm(weeks[w]) != null ? rpm(weeks[w]) : '';
+    /* weekly RPM by week of the year, for the last CHART_WEEKS weeks, with holiday weeks named */
+    const wanted = [], byWeek = {}, seenLoad = {}, hol = Object.assign({}, holidayWeeks(cur.year - 1), holidayWeeks(cur.year), holidayWeeks(cur.year + 1));
+    for (let i = CHART_WEEKS - 1; i >= 0; i--) { const w = weekOf(Date.now() - i * 7 * 86400e3); wanted.push(w); byWeek[w.key] = agg(); }
+    for (const t of all) { const d = when(t.DeliveredAt || t.DeliveryDate); if (!isFinite(d) || d > Date.now() + 86400e3) continue; const b = byWeek[weekOf(d).key]; if (!b) continue;
+      const key = t.LoadNumber || t.TripNumber || t.Id, first = !seenLoad[key]; seenLoad[key] = true; const rv = loadRev[t.LoadNumber] || { total: amt(t.TripValue), linehaul: amt(t.TripValue) };
+      const lm = miles(t.LoadedMileage), tm = miles(t.TotalMileage) || lm + miles(t.EmptyMileage); b.rev += first ? (RPM_REVENUE === 'linehaul' ? rv.linehaul : rv.total) : 0; b.mi += RPM_MILES === 'loaded' ? lm : tm; }
+    state.weeks = wanted.map((w) => ({ label: 'WK ' + w.week, rpm: rpm(byWeek[w.key]), note: hol[w.key] || '' }));
     if (total > 0) G.loaded_miles_pct = Math.round(loaded / total * 100);
     if (timed > 0) G.on_time_pct = Math.round(onTime / timed * 100);
     /* ----- operations picture: loads booked, trucks covered for the next 48 hours, trucks running late ----- */
@@ -256,6 +272,7 @@ function feed() {
     const parts = String(t.w).split(',').map((s) => s.trim()), st = stateOf(t.w), city = parts.length >= 2 ? parts[parts.length - 2] : '';
     return Object.assign({}, a, { lat: t.lat, lon: t.lon, near: city && st ? city + ', ' + st : a.near }); });
   return { updated: new Date().toISOString(), sources: state.sources, trucks: state.sources.samsara.at ? state.trucks.map((t) => ({ n: t.n, lat: t.lat, lon: t.lon, s: t.s })) : null,
+    weeks: state.weeks,
     legend: state.legend && state.sources.alvys.ok ? state.legend.concat([['Running late', state.late.length, '#f0883c']]) : state.legend, goals, board: state.board, weather: state.sources.weather.at ? state.weather : null, attention: state.sources.sheet.at || state.sources.alvys.at ? attention : null };
 }
 function statusText() {
