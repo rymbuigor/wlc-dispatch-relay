@@ -32,9 +32,13 @@ String(cfg('DISPATCHERS', '')).split(';').forEach((p) => {
 });
 let alvysUsers = {}, usersAt = 0, usersNote = '';
 const dispName = (id) => (DISPATCHERS[id] && DISPATCHERS[id].name) || alvysUsers[id] || alvysUsers[String(id).toLowerCase()] || null;
-const dispGoal = (id) => { const n = dispName(id); return (DISPATCHERS[id] && DISPATCHERS[id].goal) || (n && GOAL_BY_NAME[n.toLowerCase()]) || DEFAULT_GOAL || null; };
+/* GOAL_PER_TRUCK = monthly gross goal for one truck. A dispatcher's goal is then that amount times the number of
+   trucks they loaded this month. A truck shared by several dispatchers is split between them by their share of its trips. */
+const GOAL_PER_TRUCK = num(cfg('GOAL_PER_TRUCK', ''));
+const dispGoal = (id) => { const n = dispName(id), tr = state.dispTrucks[id] || 0;
+  return (DISPATCHERS[id] && DISPATCHERS[id].goal) || (n && GOAL_BY_NAME[n.toLowerCase()]) || (GOAL_PER_TRUCK && tr > 0 ? GOAL_PER_TRUCK * tr : null) || DEFAULT_GOAL || null; };
 
-const state = { late: [], opsNote: '', trucks: [], legend: null, alvys: {}, board: [], weather: [], sheetGoals: {}, attention: [], seenDispatchers: {}, tripCount: 0,
+const state = { dispTrucks: {}, late: [], opsNote: '', trucks: [], legend: null, alvys: {}, board: [], weather: [], sheetGoals: {}, attention: [], seenDispatchers: {}, tripCount: 0,
   sources: { radar: { ok: false, note: 'starting' }, samsara: { ok: false, note: 'not set up' }, alvys: { ok: false, note: 'not set up' }, weather: { ok: false, note: 'starting' }, sheet: { ok: false, note: 'not set up' } } };
 const mark = (name, ok, note) => { state.sources[name] = { ok, note: note || '', at: new Date().toISOString() }; if (!ok) console.log('[' + name + '] ' + note); };
 
@@ -113,7 +117,7 @@ async function pollAlvys() {
       const loads = await alvysSearch('loads', { IncludeDeleted: false, LoadNumbers: loadNos.slice(i, i + 150) });
       for (const l of loads) if (l.LoadNumber) loadRev[l.LoadNumber] = { total: amt(l.CustomerRate) || amt(l.Linehaul) + amt(l.FuelSurcharge) + amt(l.CustomerAccessorials), linehaul: amt(l.Linehaul) };
     }
-    const agg = () => ({ rev: 0, gross: 0, mi: 0 }), A = { all: agg(), reefer: agg(), dryvan: agg(), flatbed: agg(), other: agg() }, weeks = {}, disp = {}, counted = {};
+    const agg = () => ({ rev: 0, gross: 0, mi: 0 }), A = { all: agg(), reefer: agg(), dryvan: agg(), flatbed: agg(), other: agg() }, weeks = {}, disp = {}, counted = {}, truckTrips = {}, dispTruck = {};
     let loaded = 0, total = 0, onTime = 0, timed = 0;
     for (const t of trips) {
       const key = t.LoadNumber || t.TripNumber || t.Id, first = !counted[key]; counted[key] = true;
@@ -123,7 +127,8 @@ async function pollAlvys() {
       loaded += lm; total += tm;
       const d = dept(t), wk = Math.min(5, Math.ceil(localParts(new Date(when(t.DeliveredAt || t.DeliveryDate))).day / 7));
       for (const b of [A.all, A[d], (weeks[wk] = weeks[wk] || agg())]) { b.rev += rev; b.gross += gross; b.mi += mi; }
-      const id = t.DispatcherId || t.DispatchedBy || 'unassigned'; (disp[id] = disp[id] || { gross: 0, loads: 0 }); disp[id].gross += gross; if (first) disp[id].loads++;
+      const id = t.DispatcherId || t.DispatchedBy || 'unassigned'; (disp[id] = disp[id] || { gross: 0, loads: 0 });
+      const trk = t.Truck && t.Truck.Id; if (trk) { truckTrips[trk] = (truckTrips[trk] || 0) + 1; (dispTruck[id] = dispTruck[id] || {})[trk] = (dispTruck[id][trk] || 0) + 1; } disp[id].gross += gross; if (first) disp[id].loads++;
       if (t.DeliveredAt && t.DeliveryDate && isFinite(when(t.DeliveredAt)) && isFinite(when(t.DeliveryDate))) { timed++; if (when(t.DeliveredAt) <= when(t.DeliveryDate) + GRACE_MIN * 60000) onTime++; }
     }
     const rpm = (b) => (b.mi > 0 ? +(b.rev / b.mi).toFixed(2) : null), G = {};
@@ -162,6 +167,7 @@ async function pollAlvys() {
     state.opsNote = ops.join(' | ');
     state.alvys = G; state.tripCount = trips.length;
     state.seenDispatchers = {}; for (const id in disp) state.seenDispatchers[id] = disp[id].loads;
+    state.dispTrucks = {}; for (const id in dispTruck) { let n = 0; for (const trk in dispTruck[id]) n += dispTruck[id][trk] / truckTrips[trk]; state.dispTrucks[id] = Math.round(n * 10) / 10; }
     state.board = Object.keys(disp).filter((id) => id !== 'unassigned' && dispName(id) && dispGoal(id)).map((id) => [dispName(id), Math.round(disp[id].gross / dispGoal(id) * 100)]);
     mark('alvys', true, trips.length + ' delivered trips this month');
   } catch (e) { alvysToken = null; mark('alvys', false, String(e.message || e)); }
@@ -259,7 +265,8 @@ function statusText() {
   L.push('', 'RPM formula: ' + RPM_REVENUE + ' revenue / ' + RPM_MILES + ' miles.  Month rule: delivered this month (' + TZ + ').');
   L.push('Gross goal set: ' + (num(cfg('GROSS_GOAL', '')) ? 'yes' : 'NO - company gross % will not show'), '', 'Dispatchers in Alvys this month' + (usersNote ? '  (' + usersNote + ')' : '') + ':');
   for (const id in state.seenDispatchers) { const n = dispName(id), g = dispGoal(id);
-    L.push('  ' + String(n || id).padEnd(38) + String(state.seenDispatchers[id]).padStart(4) + ' loads   ' + (id === 'unassigned' ? 'trips with no dispatcher' : !n ? 'no name found: add  ' + id + '=Name:goal  to DISPATCHERS' : g ? 'on the leaderboard' : 'no goal yet: set DISPATCHER_GOAL, or add  ' + n + ':goal  to DISPATCHERS')); }
+    L.push('  ' + String(n || id).padEnd(38) + String(state.seenDispatchers[id]).padStart(4) + ' loads  ' + String((state.dispTrucks[id] || 0).toFixed(1)).padStart(5) + ' trucks   ' + (id === 'unassigned' ? 'trips with no dispatcher' : !n ? 'no name found: add  ' + id + '=Name:goal  to DISPATCHERS' : g ? 'on the leaderboard' : 'no goal yet: set GOAL_PER_TRUCK or DISPATCHER_GOAL, or add  ' + n + ':goal  to DISPATCHERS')); }
+  L.push('', 'Leaderboard goal: ' + (GOAL_PER_TRUCK ? 'GOAL_PER_TRUCK x trucks loaded this month (a shared truck is split by trips)' : DEFAULT_GOAL ? 'the same DISPATCHER_GOAL for everyone' : 'not set') + '. A goal written for a person in DISPATCHERS wins.');
   L.push('', 'Change these under Environment in Render (or settings.env on your own computer).');
   return L.join('\n') + '\n';
 }
