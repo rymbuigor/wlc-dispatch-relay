@@ -20,9 +20,19 @@ const SHEET_BASE = cfg('SHEET_BASE', 'https://docs.google.com/spreadsheets/d/');
 const RPM_REVENUE = String(cfg('RPM_REVENUE', 'total')).toLowerCase(), RPM_MILES = String(cfg('RPM_MILES', 'all')).toLowerCase();
 const DELIVERED = String(cfg('ALVYS_DELIVERED_STATUSES', 'Delivered,Invoiced,Completed,Released,Financed,Paid')).split(',').map((s) => s.trim()).filter(Boolean);
 const GRACE_MIN = +cfg('ON_TIME_GRACE_MINUTES', 120);
-/* DISPATCHERS = alvysDispatcherId=Name:monthlyGoal; another=Name:goal */
-const DISPATCHERS = {};
-String(cfg('DISPATCHERS', '')).split(';').forEach((p) => { const m = p.match(/^\s*([^=]+?)\s*=\s*([^:]+?)\s*(?::\s*([\d.,$]+))?\s*$/); if (m) DISPATCHERS[m[1]] = { name: m[2], goal: num(m[3]) }; });
+/* Dispatcher names come from Alvys users automatically. Goals:
+   DISPATCHER_GOAL = one monthly gross goal used for every dispatcher
+   DISPATCHERS     = Name:goal; Other Name:goal      (per-person goals, matched by the name Alvys shows)
+                     or  alvysId=Name To Show:goal   (to rename someone or when a name is missing) */
+const DISPATCHERS = {}, GOAL_BY_NAME = {}, DEFAULT_GOAL = num(cfg('DISPATCHER_GOAL', ''));
+String(cfg('DISPATCHERS', '')).split(';').forEach((p) => {
+  let m = p.match(/^\s*([^=]+?)\s*=\s*([^:]+?)\s*(?::\s*([\d.,$]+))?\s*$/);
+  if (m) { DISPATCHERS[m[1]] = { name: m[2], goal: num(m[3]) }; return; }
+  m = p.match(/^\s*([^:=]+?)\s*:\s*([\d.,$]+)\s*$/); if (m) GOAL_BY_NAME[m[1].toLowerCase()] = num(m[2]);
+});
+let alvysUsers = {}, usersAt = 0, usersNote = '';
+const dispName = (id) => (DISPATCHERS[id] && DISPATCHERS[id].name) || alvysUsers[id] || alvysUsers[String(id).toLowerCase()] || null;
+const dispGoal = (id) => { const n = dispName(id); return (DISPATCHERS[id] && DISPATCHERS[id].goal) || (n && GOAL_BY_NAME[n.toLowerCase()]) || DEFAULT_GOAL || null; };
 
 const state = { trucks: [], legend: null, alvys: {}, board: [], weather: [], sheetGoals: {}, attention: [], seenDispatchers: {}, tripCount: 0,
   sources: { samsara: { ok: false, note: 'not set up' }, alvys: { ok: false, note: 'not set up' }, weather: { ok: false, note: 'starting' }, sheet: { ok: false, note: 'not set up' } } };
@@ -66,7 +76,7 @@ async function alvysAuth() {
 async function alvysSearch(what, body) {
   const token = await alvysAuth(), items = [];
   for (let page = 0; page < 100; page++) {
-    const j = await getJSON(ALVYS + '/' + what + '/search', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ Page: page, PageSize: 200, IncludeDeleted: false }, body)) });
+    const j = await getJSON(ALVYS + '/' + what + '/search', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ Page: page, PageSize: 200 }, body)) });
     const got = j.Items || []; items.push(...got);
     if (got.length < 200 || items.length >= (j.Total || 0)) break;
   }
@@ -83,12 +93,17 @@ async function pollAlvys() {
   try {
     const now = new Date(), cur = localParts(now);
     const start = new Date(Date.UTC(cur.year, cur.month - 1, 1) - 36 * 3600e3), end = new Date(Date.UTC(cur.year, cur.month, 1) + 36 * 3600e3);
-    const all = await alvysSearch('trips', { Status: DELIVERED, DeliveryDateRange: { Start: start.toISOString(), End: end.toISOString() } });
+    if (Date.now() - usersAt > 3600e3) { /* names for the leaderboard */
+      try { const us = await alvysSearch('users', {}), map = {}; for (const x of us) { if (x.Id && x.Name) { map[x.Id] = x.Name; if (x.UserName) map[String(x.UserName).toLowerCase()] = x.Name; if (x.Email) map[String(x.Email).toLowerCase()] = x.Name; } }
+        alvysUsers = map; usersAt = Date.now(); usersNote = us.length + ' Alvys users read'; }
+      catch (e) { usersNote = 'could not read Alvys users: ' + String(e.message || e).slice(0, 80); }
+    }
+    const all = await alvysSearch('trips', { IncludeDeleted: false, Status: DELIVERED, DeliveryDateRange: { Start: start.toISOString(), End: end.toISOString() } });
     const trips = all.filter((t) => { const d = t.DeliveredAt || t.DeliveryDate; if (!d) return false; const p = localParts(new Date(d)); return p.year === cur.year && p.month === cur.month; });
     /* revenue comes from the load (counted once per load); miles from its trips */
     const loadNos = [...new Set(trips.map((t) => t.LoadNumber).filter(Boolean))], loadRev = {};
     for (let i = 0; i < loadNos.length; i += 150) {
-      const loads = await alvysSearch('loads', { LoadNumbers: loadNos.slice(i, i + 150) });
+      const loads = await alvysSearch('loads', { IncludeDeleted: false, LoadNumbers: loadNos.slice(i, i + 150) });
       for (const l of loads) if (l.LoadNumber) loadRev[l.LoadNumber] = { total: amt(l.CustomerRate) || amt(l.Linehaul) + amt(l.FuelSurcharge) + amt(l.CustomerAccessorials), linehaul: amt(l.Linehaul) };
     }
     const agg = () => ({ rev: 0, gross: 0, mi: 0 }), A = { all: agg(), reefer: agg(), dryvan: agg(), flatbed: agg(), other: agg() }, weeks = {}, disp = {}, counted = {};
@@ -114,7 +129,7 @@ async function pollAlvys() {
     if (timed > 0) G.on_time_pct = Math.round(onTime / timed * 100);
     state.alvys = G; state.tripCount = trips.length;
     state.seenDispatchers = {}; for (const id in disp) state.seenDispatchers[id] = disp[id].loads;
-    state.board = Object.keys(disp).filter((id) => DISPATCHERS[id] && DISPATCHERS[id].goal).map((id) => [DISPATCHERS[id].name, Math.round(disp[id].gross / DISPATCHERS[id].goal * 100)]);
+    state.board = Object.keys(disp).filter((id) => id !== 'unassigned' && dispName(id) && dispGoal(id)).map((id) => [dispName(id), Math.round(disp[id].gross / dispGoal(id) * 100)]);
     mark('alvys', true, trips.length + ' delivered trips this month');
   } catch (e) { alvysToken = null; mark('alvys', false, String(e.message || e)); }
 }
@@ -142,6 +157,7 @@ function parseCSV(t) { const rows = []; let row = [], cur = '', q = false;
   if (cur !== '' || row.length) { row.push(cur); rows.push(row); } return rows.map((r) => r.map((c) => c.trim())); }
 async function tab(name) { const t = await getJSON(SHEET_BASE + encodeURIComponent(cfg('SHEET_ID', '')) + '/gviz/tq?tqx=out:csv&headers=1&sheet=' + encodeURIComponent(name), { raw: true });
   if (/^\s*<(!doctype|html)/i.test(t)) throw new Error('sheet is not shared as "Anyone with the link"'); return parseCSV(t).slice(1); }
+const sheetWhy = (e) => { const m = String(e.message || e); return /HTTP 404/.test(m) ? 'Google found no Google Sheet with this SHEET_ID. Use only the code between /d/ and /edit, and make sure the file is a real Google Sheet (File > Save as Google Sheets), not an .xlsx.' : /HTTP 40[13]/.test(m) ? 'The sheet is not shared. Set Share > General access to "Anyone with the link".' : m.slice(0, 120); };
 async function pollSheet() {
   if (!cfg('SHEET_ID', '')) return;
   try {
@@ -149,7 +165,7 @@ async function pollSheet() {
     state.attention = att.filter((x) => x[0] && !/^(no|n|false|0|done|cleared)$/i.test(x[4] || '')).map((x) => ({ unit: x[0], reason: x[1] || 'Repair', text: x[2] || '', near: x[3] || '' }));
     const g = {}; goals.forEach((x) => { if (x[0] && num(x[1]) != null) g[x[0].toLowerCase()] = num(x[1]); }); state.sheetGoals = g;
     mark('sheet', true, state.attention.length + ' trucks flagged');
-  } catch (e) { mark('sheet', false, String(e.message || e)); }
+  } catch (e) { mark('sheet', false, sheetWhy(e)); }
 }
 
 /* ---------- the feed ---------- */
@@ -167,8 +183,10 @@ function statusText() {
   const L = ['WLC dispatch wall relay', 'Time: ' + new Date().toString(), ''];
   for (const k in state.sources) { const s = state.sources[k]; L.push((s.ok ? 'OK      ' : 'PROBLEM ') + k.padEnd(8) + ' ' + (s.note || '') + (s.at ? '   (checked ' + s.at + ')' : '')); }
   L.push('', 'RPM formula: ' + RPM_REVENUE + ' revenue / ' + RPM_MILES + ' miles.  Month rule: delivered this month (' + TZ + ').');
-  L.push('Gross goal set: ' + (num(cfg('GROSS_GOAL', '')) ? 'yes' : 'NO - company gross % will not show'), '', 'Dispatcher IDs seen in Alvys this month (loads):');
-  for (const id in state.seenDispatchers) L.push('  ' + id + '  ' + state.seenDispatchers[id] + ' loads' + (DISPATCHERS[id] ? '   -> ' + DISPATCHERS[id].name + (DISPATCHERS[id].goal ? '' : ' (no goal set)') : '   -> not named yet, add to DISPATCHERS in settings.env'));
+  L.push('Gross goal set: ' + (num(cfg('GROSS_GOAL', '')) ? 'yes' : 'NO - company gross % will not show'), '', 'Dispatchers in Alvys this month' + (usersNote ? '  (' + usersNote + ')' : '') + ':');
+  for (const id in state.seenDispatchers) { const n = dispName(id), g = dispGoal(id);
+    L.push('  ' + String(n || id).padEnd(38) + String(state.seenDispatchers[id]).padStart(4) + ' loads   ' + (id === 'unassigned' ? 'trips with no dispatcher' : !n ? 'no name found: add  ' + id + '=Name:goal  to DISPATCHERS' : g ? 'on the leaderboard' : 'no goal yet: set DISPATCHER_GOAL, or add  ' + n + ':goal  to DISPATCHERS')); }
+  L.push('', 'Change these under Environment in Render (or settings.env on your own computer).');
   return L.join('\n') + '\n';
 }
 http.createServer((req, res) => {
