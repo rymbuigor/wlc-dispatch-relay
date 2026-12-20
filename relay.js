@@ -275,7 +275,7 @@ http.createServer((req, res) => {
   if (key && given === key) res.setHeader('Set-Cookie', 'wlc_key=' + encodeURIComponent(key) + '; Max-Age=31536000; Path=/; HttpOnly; SameSite=Lax' + (req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''));
   const askKey = () => { res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WLC dispatch wall</title><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#060a12;color:#f3ecdc;font-family:Georgia,serif"><form method="get" style="width:min(520px,90vw);display:flex;flex-direction:column;gap:16px"><div style="font-size:28px;letter-spacing:.12em;color:#e8cf9a">WLC GROUP · DISPATCH WALL</div><label for="k" style="font-size:17px;color:#c3cad8">' + (given ? 'That key was not accepted. ' : '') + 'Paste the access key (ACCESS_KEY in Render, under Environment). This device will remember it.</label><input id="k" name="key" type="password" autocomplete="off" autofocus required style="font-size:20px;padding:12px;background:#0b1322;color:#f3ecdc;border:1px solid #c9a35c"><button style="font-size:18px;padding:12px;background:#c9a35c;color:#060a12;border:0;cursor:pointer">Open</button></form></body>'); };
-  const wantsPage = u.pathname === '/' || u.pathname === '/wall' || u.pathname === '/wall/' || u.pathname === '/wall/index.html';
+  const wantsPage = u.pathname === '/' || u.pathname === '/status' || u.pathname === '/wall' || u.pathname === '/wall/' || u.pathname === '/wall/index.html';
   if (!authed && wantsPage) return askKey();
   if (u.pathname === '/wall') { res.writeHead(302, { Location: '/wall/' + u.search }); return res.end(); }
   if (u.pathname.startsWith('/wall/')) {
@@ -289,8 +289,10 @@ http.createServer((req, res) => {
   const rm = u.pathname.match(/^\/radar\/(\d+)\.png$/);
   if (rm) { const f = radar.frames[+rm[1]]; if (!f) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('No such radar picture\n'); } res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(f.png); }
   if (u.pathname === '/dispatch.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(feed())); }
-  if (u.pathname !== '/') { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found\n'); }
-  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(statusText() + '\nThe wall: /wall/\n');
+  /* the plain address opens the wall at its true proportions; the status page lives at /status */
+  if (u.pathname === '/') { res.writeHead(302, { Location: '/wall/?preview=1' }); return res.end(); }
+  if (u.pathname !== '/status') { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found\n'); }
+  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(statusText() + '\nThe wall as the TVs show it: /wall/     The wall at true proportions on a computer: /wall/?preview=1\n');
 }).listen(PORT, () => console.log('Relay running. Feed: http://localhost:' + PORT + '/dispatch.json   Status: http://localhost:' + PORT + '/'));
 
 const every = (fn, sec) => { const run = () => fn().catch((e) => console.log(e)); run(); setInterval(run, sec * 1000); };

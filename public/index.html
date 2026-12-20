@@ -312,7 +312,8 @@ function radarTick() {
 function fit() { /* One picture across both TVs: the wall always fills the player's whole output. On a 16:9 output it is
      drawn squeezed sideways, so it comes out at the right proportions once the picture is spread over the two TVs. */
   var half = SCREEN === 'left' || SCREEN === 'right', w = half ? 1920 : 3840, sx = innerWidth / w, sy = innerHeight / 1080, v = $('view');
-  v.style.width = innerWidth + 'px'; v.style.height = innerHeight + 'px'; v.style.left = '0'; v.style.top = '0';
+  if (params.has('preview')) { /* on a computer: keep true proportions, with dark bands above and below */ sx = sy = Math.min(sx, sy); v.style.width = w * sx + 'px'; v.style.height = 1080 * sy + 'px'; v.style.left = (innerWidth - w * sx) / 2 + 'px'; v.style.top = (innerHeight - 1080 * sy) / 2 + 'px'; }
+  else { v.style.width = innerWidth + 'px'; v.style.height = innerHeight + 'px'; v.style.left = '0'; v.style.top = '0'; }
   $('stage').style.transform = 'translate(' + (SCREEN === 'right' ? -1920 * sx : 0) + 'px,0) scale(' + sx + ',' + sy + ')'; }
 addEventListener('resize', fit); fit(); renderAll(); load(); loadRadar(); setInterval(loadRadar, 300000);
 setInterval(function () { renderGross(renderHeader()); }, 20000);
