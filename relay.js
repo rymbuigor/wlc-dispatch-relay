@@ -220,7 +220,7 @@ async function pollWeather() {
 const IEM = cfg('IEM_BASE', 'https://mesonet.agron.iastate.edu'), RADAR_HOURS = Math.min(17, Math.max(0, +cfg('RADAR_HOURS', 12)));
 const RADAR_BOX = [-126, 23, -66, 50], RADAR_W = 1200, RADAR_H = 540;
 const wms = (cgi, layer) => IEM + cgi + '?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=' + layer + '&STYLES=&SRS=EPSG:4326&BBOX=' + RADAR_BOX.join(',') + '&WIDTH=' + RADAR_W + '&HEIGHT=' + RADAR_H + '&FORMAT=image/png&TRANSPARENT=TRUE';
-const radar = { frames: [], run: null, now: null, fc: null };
+const radar = { frames: [], run: null, now: null, fc: null, ndfd: null };
 const netWhy = (e) => { const c = e && e.cause && (e.cause.code || e.cause.message); return String((e && e.message) || e).slice(0, 60) + (c ? ' (' + String(c).slice(0, 40) + ')' : ''); };
 async function getPNG(url, tries) {
   for (let n = 0; ; n++) {
@@ -238,6 +238,41 @@ const findKey = (o, k) => { if (!o || typeof o !== 'object') return null; if (o[
 /* Current radar: Iowa State's NEXRAD mosaic first, NOAA's own radar mosaic as the stand-by. */
 const NOW_SOURCES = [['Iowa State NEXRAD', () => cfg('RADAR_NOW_URL', wms('/cgi-bin/wms/nexrad/n0q.cgi', 'nexrad-n0q-900913'))],
   ['NOAA MRMS', () => cfg('RADAR_NOW_URL_2', 'https://opengeo.ncep.noaa.gov/geoserver/conus/conus_bref_qcd/ows?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=conus_bref_qcd&STYLES=&SRS=EPSG:4326&BBOX=' + RADAR_BOX.join(',') + '&WIDTH=' + RADAR_W + '&HEIGHT=' + RADAR_H + '&FORMAT=image/png&TRANSPARENT=TRUE')]];
+/* Read a time list out of a map service's catalogue. Values come as a comma list or as start/end/step. */
+function timeList(xml, name, keepHours) {
+  const re = new RegExp('<(?:Dimension|Extent)[^>]*name="' + name + '"[^>]*>([^<]*)(?=<)', 'gi'); let m, text = '';
+  while ((m = re.exec(xml))) if (m[1].trim()) { text = m[1]; break; }           /* skip the empty <Dimension .../> that some catalogues list first */
+  const out = [], asMs = (s) => Date.parse(/Z$|[+-]\d\d:?\d\d$/.test(s) ? s : (s.length <= 10 ? s + 'T00:00' : s) + 'Z');
+  for (const part of text.split(',').map((s) => s.trim()).filter(Boolean)) {
+    const iv = part.split('/');
+    if (iv.length === 3) { const a = asMs(iv[0]), b = asMs(iv[1]), pm = iv[2].match(/P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/), step = pm ? ((+pm[1] || 0) * 86400 + (+pm[2] || 0) * 3600 + (+pm[3] || 0) * 60 + (+pm[4] || 0)) * 1000 : 0;
+      if (step > 0 && isFinite(a) && isFinite(b)) for (let x = Math.max(a, b - (keepHours || 3) * 3600e3); x <= b; x += step) out.push([x, new Date(x).toISOString().replace('.000Z', 'Z')]); }
+    else { const x = asMs(part); if (isFinite(x)) out.push([x, part]); }
+  }
+  return out;
+}
+/* Stand-by forecast straight from the National Weather Service (NDFD "weather" grids), used when the radar-style forecast is unreachable.
+   These maps come in the web-mercator projection; the wall redraws them onto its own map. */
+const MERC = (lon, lat) => [lon * 20037508.34 / 180, Math.log(Math.tan((90 + lat) * Math.PI / 360)) * 6378137];
+const NDFD_BOX = MERC(RADAR_BOX[0], RADAR_BOX[1]).concat(MERC(RADAR_BOX[2], RADAR_BOX[3])).map((v) => Math.round(v)), NDFD_W = 1200, NDFD_H = Math.round(1200 * (NDFD_BOX[3] - NDFD_BOX[1]) / (NDFD_BOX[2] - NDFD_BOX[0]));
+async function pollNdfd(problems) {
+  if (String(cfg('RADAR_NDFD', 'on')).toLowerCase() === 'off') { radar.ndfd = null; return; }
+  if (radar.ndfd && Date.now() - radar.ndfd.at < 55 * 60000 && radar.ndfd.frames.length) return;
+  try {
+    const base = cfg('NDFD_BASE', 'https://digital.weather.gov/ndfd.conus/wms');
+    const xml = await getJSON(base + '?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetCapabilities', { raw: true });
+    let el = null, times = [];
+    for (const e of String(cfg('NDFD_ELEMENTS', 'wx,pop12,qpf')).split(',').map((s) => s.trim())) { const i = xml.indexOf('<Name>ndfd.conus.' + e + '</Name>'); if (i < 0) continue;
+      const end = xml.indexOf('</Layer>', i); times = timeList(xml.slice(i, end < 0 ? i + 200000 : end), 'vtit', 96); if (times.length) { el = e; break; } }
+    if (!el) throw new Error('no usable forecast layer in the NWS catalogue');
+    const now = Date.now(), frames = [], used = {};
+    for (let k = 1; k <= Math.max(1, RADAR_HOURS); k++) { let best = null; for (const x of times) if (x[0] > now + 20 * 60000 && (!best || Math.abs(x[0] - (now + k * 3600e3)) < Math.abs(best[0] - (now + k * 3600e3)))) best = x;
+      if (!best || used[best[1]] || Math.abs(best[0] - (now + k * 3600e3)) > 100 * 60000) continue; used[best[1]] = true;
+      try { frames.push({ due: best[0], png: await getPNG(base + '?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=ndfd.conus.' + el + '&STYLES=&FORMAT=image/png&TRANSPARENT=TRUE&CRS=EPSG:3857&SRS=EPSG:3857&BBOX=' + NDFD_BOX.join(',') + '&WIDTH=' + NDFD_W + '&HEIGHT=' + NDFD_H + '&VTIT=' + encodeURIComponent(best[1]), 1) }); }
+      catch (e) { if (problems.length < 7) problems.push('NWS forecast: ' + netWhy(e)); if (frames.length === 0 && k >= 3) break; } }
+    if (frames.length) radar.ndfd = { at: now, el, frames }; else if (!radar.ndfd) throw new Error('no forecast pictures came back');
+  } catch (e) { problems.push('NWS forecast: ' + netWhy(e)); }
+}
 async function pollRadar() {
   if (String(cfg('RADAR', 'on')).toLowerCase() === 'off') return;
   const problems = [];
@@ -263,15 +298,8 @@ async function pollRadar() {
     try {
       const base = cfg('RADAR_PAST_BASE', 'https://opengeo.ncep.noaa.gov/geoserver/conus/conus_bref_qcd/ows');
       const xml = await getJSON(base + '?service=WMS&version=1.1.1&request=GetCapabilities', { raw: true });
-      const m = xml.match(/<(?:Dimension|Extent)[^>]*name="time"[^>]*>([^<]+)</i); if (!m) throw new Error('no time list in the radar catalogue');
-      let times = [];
-      for (const part of m[1].split(',').map((s) => s.trim()).filter(Boolean)) {
-        const iv = part.split('/');
-        if (iv.length === 3) { const a = Date.parse(iv[0]), b = Date.parse(iv[1]), pm = iv[2].match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/), step = pm ? ((+pm[1] || 0) * 3600 + (+pm[2] || 0) * 60 + (+pm[3] || 0)) * 1000 : 0;
-          if (step > 0) for (let x = Math.max(a, b - 3 * 3600e3); x <= b; x += step) times.push([x, new Date(x).toISOString().replace('.000Z', 'Z')]); }
-        else { const x = Date.parse(part); if (isFinite(x)) times.push([x, part]); }
-      }
-      if (!times.length) throw new Error('empty time list');
+      const times = timeList(xml, 'time', 3);
+      if (!times.length) throw new Error('no time list in the radar catalogue');
       const newest = Math.max(...times.map((x) => x[0])), want = [120, 100, 80, 60, 40, 20], past = [], used = {};
       radar.pastCache = radar.pastCache || {};
       for (const ago of want) { let best = null; for (const x of times) if (!best || Math.abs(x[0] - (newest - ago * 60000)) < Math.abs(best[0] - (newest - ago * 60000))) best = x;
@@ -281,12 +309,14 @@ async function pollRadar() {
       radar.pastCache = {}; past.forEach((f) => { radar.pastCache[f.key] = f.png; }); radar.past = past;
     } catch (e) { problems.push('earlier radar: ' + netWhy(e)); radar.past = radar.past || []; }
   } else radar.past = [];
+  if (!haveFc) await pollNdfd(problems); else radar.ndfd = null;
   /* what the wall plays: earlier radar if there is no forecast, the current picture, then every forecast picture still in the future */
   const out = []; (radar.past || []).forEach((f) => { const mins = Math.round((Date.now() - f.at) / 60000); if (mins >= 10 && mins <= 200) out.push({ label: mins >= 60 ? '-' + Math.floor(mins / 60) + ' h' + (mins % 60 >= 10 ? ' ' + Math.round(mins % 60 / 10) * 10 : '') : '-' + Math.round(mins / 10) * 10 + ' min', t: new Date(f.at).toISOString(), png: f.png }); });
   if (radar.now) out.push({ label: 'Now', t: radar.now.t, png: radar.now.png });
   if (radar.fc) radar.fc.frames.forEach((f) => { const h = Math.round((f.due - Date.now()) / 3600e3); if (h >= 1) out.push({ label: '+' + h + ' h', t: new Date(f.due).toISOString(), png: f.png }); });
+  if (!haveFc && radar.ndfd) radar.ndfd.frames.forEach((f) => { const h = Math.round((f.due - Date.now()) / 3600e3); if (h >= 1 && h <= RADAR_HOURS + 1 && !out.some((o) => o.label === '+' + h + ' h')) out.push({ label: '+' + h + ' h', t: new Date(f.due).toISOString(), png: f.png, src: 'ndfd', geo: { proj: 'merc', box: NDFD_BOX, w: NDFD_W, h: NDFD_H } }); });
   radar.frames = out;
-  mark('radar', out.length > 0, out.length + ' pictures' + ((radar.past || []).length ? ', ' + radar.past.length + ' earlier radar' : '') + (radar.now ? ', now from ' + radar.now.src : ', no current picture') + (radar.fc ? ', forecast fetched ' + new Date(radar.fc.at).toISOString().slice(11, 16) + 'Z' : ', no forecast') + (problems.length ? ' | ' + problems.join(' | ') : ''));
+  mark('radar', out.length > 0, out.length + ' pictures' + ((radar.past || []).length ? ', ' + radar.past.length + ' earlier radar' : '') + (radar.now ? ', now from ' + radar.now.src : ', no current picture') + (!haveFc && radar.ndfd ? ', stand-by forecast from NWS (' + radar.ndfd.el + ', ' + radar.ndfd.frames.length + ')' : '') + (radar.fc ? ', forecast fetched ' + new Date(radar.fc.at).toISOString().slice(11, 16) + 'Z' : ', no forecast') + (problems.length ? ' | ' + problems.join(' | ') : ''));
 }
 
 /* ---------- Google Sheet: the fleet manager's attention list, targets and manual numbers ---------- */
@@ -360,7 +390,7 @@ http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': type }); return fs.createReadStream(file).pipe(res);
   }
   if (!authed) { res.writeHead(403, { 'Content-Type': 'text/plain' }); return res.end('Key required\n'); }
-  if (u.pathname === '/radar/meta.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ box: RADAR_BOX, w: RADAR_W, h: RADAR_H, frames: radar.frames.map((f, i) => ({ i, label: f.label, t: f.t })) })); }
+  if (u.pathname === '/radar/meta.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ box: RADAR_BOX, w: RADAR_W, h: RADAR_H, frames: radar.frames.map((f, i) => Object.assign({ i, label: f.label, t: f.t }, f.src ? { src: f.src } : {}, f.geo || {})) })); }
   const rm = u.pathname.match(/^\/radar\/(\d+)\.png$/);
   if (rm) { const f = radar.frames[+rm[1]]; if (!f) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('No such radar picture\n'); } res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(f.png); }
   if (u.pathname === '/dispatch.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(feed())); }

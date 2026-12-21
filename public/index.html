@@ -341,7 +341,8 @@ function radarLUT(m) { /* for each map pixel, which pixel of the plain lat/lon r
   for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) {
     var X = (x * 2 + 1 - 750.6455911854374) / k - 0.008093790953599174, Y = 0.6461624304055988 - (y * 2 + 1 - 413.60293503050696) / k, ry = r0 - Y, r = Math.sqrt(X * X + ry * ry);
     var lon = Math.atan2(X, ry) / n / R - 96, s = (c - r * r * n * n) / (2 * n), lat = Math.asin(Math.max(-1, Math.min(1, s))) / R;
-    var sx = Math.floor((lon - m.box[0]) / (m.box[2] - m.box[0]) * m.w), sy = Math.floor((m.box[3] - lat) / (m.box[3] - m.box[1]) * m.h);
+    var gx = lon, gy = lat; if (m.proj === 'merc') { gx = lon * 20037508.34 / 180; gy = Math.log(Math.tan((90 + lat) * Math.PI / 360)) * 6378137; }
+    var sx = Math.floor((gx - m.box[0]) / (m.box[2] - m.box[0]) * m.w), sy = Math.floor((m.box[3] - gy) / (m.box[3] - m.box[1]) * m.h);
     lut[y * W + x] = sx >= 0 && sx < m.w && sy >= 0 && sy < m.h ? sy * m.w + sx : -1;
   }
   return lut;
@@ -353,29 +354,46 @@ function loadRadar() {
   var q = RELAY_KEY ? '?key=' + encodeURIComponent(RELAY_KEY) : '';
   fetch(RELAY + '/radar/meta.json' + q, { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error('radar ' + r.status); return r.json(); }).then(function (m) {
     if (!m.frames || !m.frames.length) { setTimeout(loadRadar, 20000); return; } /* relay still fetching the pictures (just woke up): try again shortly */
-    var list = m.frames.map(function (f) { return { label: f.label, t: f.t, url: RELAY + '/radar/' + f.i + '.png' + (q ? q + '&' : '?') + 'v=' + encodeURIComponent(f.t) }; });
-    var hasForecast = list.some(function (f) { return f.label.charAt(0) === '+'; }), direct = !hasForecast && params.get('direct') !== '0';
-    var key = list.map(function (f) { return f.t; }).join('|').slice(0, 13) + list.length + list[0].t.slice(0, 15) + (direct ? 'D' + new Date().toISOString().slice(0, 13) + (RAD.directOk ? 'ok' : '') : ''); if (key === RAD.key) return;
-    var go = function (init) {
-      if (direct) { /* the relay has no forecast: ask the forecast service directly */
-        var base = Date.now(); if (!init || !isFinite(init)) init = Math.floor((base - 100 * 60000) / 3600e3) * 3600e3;
-        for (var k = 1; k <= 12; k++) { var min = Math.round((base + k * 3600e3 - init) / 900e3) * 15; if (min < 0 || min > 1080) continue;
-          list.push({ label: '+' + k + ' h', t: new Date(base + k * 3600e3).toISOString(), direct: true, url: IEM_DIRECT + '/cgi-bin/wms/hrrr/refd.cgi?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=refd_' + ('000' + min).slice(-4) + '&STYLES=&SRS=EPSG:4326&BBOX=' + m.box.join(',') + '&WIDTH=' + m.w + '&HEIGHT=' + m.h + '&FORMAT=image/png&TRANSPARENT=TRUE' }); } }
-      if (!RAD.lut) RAD.lut = radarLUT(m);
-      var src = document.createElement('canvas'); src.width = m.w; src.height = m.h; var sc = src.getContext('2d', { willReadFrequently: true }), out = [], i = 0, misses = 0, gotDirect = 0;
-      (function next() {
-        if (i >= list.length || misses >= 3) { if (!out.length && !RAD.frames.length) setTimeout(loadRadar, 30000);
-          if (out.length) { RAD.directOk = gotDirect > 0; RAD.frames = out; RAD.key = key; RAD.i = 0; $('radarBox').style.display = 'flex'; $('radarStart').textContent = out[0].label.toUpperCase(); $('radarEnd').textContent = out[out.length - 1].label.toUpperCase(); $('radarAge').textContent = 'UPDATED ' + new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }); if (!RAD.timer) radarTick(); } return; }
-        var f = list[i++], img = new Image(); img.crossOrigin = 'anonymous';
-        img.onload = function () { try { sc.clearRect(0, 0, m.w, m.h); sc.drawImage(img, 0, 0, m.w, m.h); var s = new Uint32Array(sc.getImageData(0, 0, m.w, m.h).data.buffer), d = new ImageData(700, 420), o = new Uint32Array(d.data.buffer), L = RAD.lut;
-            for (var p = 0; p < o.length; p++) if (L[p] >= 0) o[p] = s[L[p]]; out.push({ label: f.label, data: d }); if (f.direct) gotDirect++; } catch (e) { console.warn('radar frame', e); if (f.direct) misses++; } next(); };
-        img.onerror = function () { if (f.direct) misses++; next(); }; img.src = f.url;
-      })();
-    };
-    if (!direct) return go(null);
-    var done = false, once = function (v) { if (!done) { done = true; go(v); } }; setTimeout(function () { once(null); }, 8000);
-    fetch(IEM_DIRECT + '/data/gis/images/4326/hrrr/refd_1080.json', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) { once(Date.parse(j.model_init_utc)); }).catch(function () { once(null); });
+    var list = m.frames.map(function (f) { return { label: f.label, t: f.t, src: f.src || '', geo: f.proj ? { proj: f.proj, box: f.box, w: f.w, h: f.h } : null, url: RELAY + '/radar/' + f.i + '.png' + (q ? q + '&' : '?') + 'v=' + encodeURIComponent(f.t) }; });
+    var hasForecast = list.some(function (f) { return f.label.charAt(0) === '+' && f.src !== 'ndfd'; }), direct = !hasForecast && params.get('direct') !== '0';
+    var key = list.map(function (f) { return f.t; }).join('|').slice(0, 13) + list.length + list[0].t.slice(0, 15); if (key === RAD.key) { if (direct) directForecast(m); return; }
+    radarLoad(m, list, 99, function (out) {
+      if (!out.length) { if (!RAD.frames.length) setTimeout(loadRadar, 30000); return; }
+      RAD.base = out; RAD.key = key; radarShow(RAD.extra && direct ? out.filter(function (f) { return f.src !== 'ndfd'; }).concat(RAD.extra) : out);   /* show what the relay has straight away */
+      if (direct) directForecast(m); else RAD.extra = null;
+    });
   }).catch(function (e) { console.warn('Radar not loaded:', e); if (!RAD.frames.length) setTimeout(loadRadar, 30000); });
+}
+/* Load a list of radar pictures one after another and redraw each onto the map's projection. A picture that does not arrive in 12 seconds is skipped. */
+function radarLoad(m, list, maxMisses, done) {
+  var src = document.createElement('canvas'), sc = src.getContext('2d', { willReadFrequently: true }), out = [], i = 0, misses = 0; RAD.luts = RAD.luts || {};
+  (function next() {
+    if (i >= list.length || misses >= maxMisses) return done(out);
+    var f = list[i++], img = new Image(), over = false, fin = function (ok) { if (over) return; over = true; clearTimeout(timer);
+      if (ok) { try { var G = f.geo || { proj: 'll', box: m.box, w: m.w, h: m.h }, gk = G.proj + G.box.join(',') + G.w + 'x' + G.h, L = RAD.luts[gk] || (RAD.luts[gk] = radarLUT(G));
+          if (src.width !== G.w || src.height !== G.h) { src.width = G.w; src.height = G.h; } sc.clearRect(0, 0, G.w, G.h); sc.drawImage(img, 0, 0, G.w, G.h); var s = new Uint32Array(sc.getImageData(0, 0, G.w, G.h).data.buffer), d = new ImageData(700, 420), o = new Uint32Array(d.data.buffer);
+          for (var p = 0; p < o.length; p++) if (L[p] >= 0) o[p] = s[L[p]]; out.push({ label: f.label, data: d, src: f.src || '' }); } catch (e) { console.warn('radar frame', e); misses++; } } else misses++;
+      next(); };
+    var timer = setTimeout(function () { fin(false); img.src = ''; }, 12000);
+    img.crossOrigin = 'anonymous'; img.onload = function () { fin(true); }; img.onerror = function () { fin(false); }; img.src = f.url;
+  })();
+}
+function radarShow(frames) {
+  RAD.frames = frames; if (RAD.i >= frames.length) RAD.i = 0; $('radarBox').style.display = 'flex';
+  $('radarStart').textContent = frames[0].label.toUpperCase(); $('radarEnd').textContent = frames[frames.length - 1].label.toUpperCase();
+  $('radarAge').textContent = 'UPDATED ' + new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }); if (!RAD.timer) radarTick();
+}
+/* The relay has no forecast pictures: ask the forecast service directly from this device's own network, at most once every 20 minutes. */
+function directForecast(m) {
+  if (RAD.directBusy || (RAD.directAt && Date.now() - RAD.directAt < 20 * 60000)) return; RAD.directBusy = true; RAD.directAt = Date.now();
+  var started = false, go = function (init) { if (started) return; started = true;
+    var base = Date.now(), list = []; if (!init || !isFinite(init)) init = Math.floor((base - 100 * 60000) / 3600e3) * 3600e3;
+    for (var k = 1; k <= 12; k++) { var min = Math.round((base + k * 3600e3 - init) / 900e3) * 15; if (min < 0 || min > 1080) continue;
+      list.push({ label: '+' + k + ' h', url: IEM_DIRECT + '/cgi-bin/wms/hrrr/refd.cgi?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=refd_' + ('000' + min).slice(-4) + '&STYLES=&SRS=EPSG:4326&BBOX=' + m.box.join(',') + '&WIDTH=' + m.w + '&HEIGHT=' + m.h + '&FORMAT=image/png&TRANSPARENT=TRUE' }); }
+    radarLoad(m, list, 2, function (out) { RAD.directBusy = false; if (out.length) { RAD.extra = out; radarShow((RAD.base || []).filter(function (f) { return f.src !== 'ndfd'; }).concat(out)); } else RAD.extra = null; });
+  };
+  setTimeout(function () { go(null); }, 6000);
+  fetch(IEM_DIRECT + '/data/gis/images/4326/hrrr/refd_1080.json', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) { go(Date.parse(j.model_init_utc)); }).catch(function () { go(null); });
 }
 function radarTick() {
   var F = RAD.frames; if (!F.length) { RAD.timer = null; return; }
