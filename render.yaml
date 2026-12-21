@@ -30,8 +30,6 @@ services:
         sync: false
       - key: CONTACT_EMAIL
         sync: false
-      - key: ACCESS_KEY
-        generateValue: true
       - key: RPM_REVENUE
         value: total
       - key: RPM_MILES

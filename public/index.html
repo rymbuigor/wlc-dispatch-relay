@@ -350,18 +350,18 @@ function loadRadar() {
   if (!RELAY) return;
   var q = RELAY_KEY ? '?key=' + encodeURIComponent(RELAY_KEY) : '';
   fetch(RELAY + '/radar/meta.json' + q, { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error('radar ' + r.status); return r.json(); }).then(function (m) {
-    if (!m.frames || !m.frames.length) return;
+    if (!m.frames || !m.frames.length) { setTimeout(loadRadar, 20000); return; } /* relay still fetching the pictures (just woke up): try again shortly */
     var key = m.frames.map(function (f) { return f.t; }).join('|').slice(0, 13) + m.frames.length + m.frames[0].t.slice(0, 15); if (key === RAD.key) return;
     if (!RAD.lut) RAD.lut = radarLUT(m);
     var src = document.createElement('canvas'); src.width = m.w; src.height = m.h; var sc = src.getContext('2d', { willReadFrequently: true }), out = [], i = 0;
     (function next() {
-      if (i >= m.frames.length) { if (out.length) { RAD.frames = out; RAD.key = key; RAD.i = 0; $('radarBox').style.display = 'flex'; $('radarEnd').textContent = out[out.length - 1].label.toUpperCase(); $('radarAge').textContent = 'UPDATED ' + new Date(m.frames[0].t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }); if (!RAD.timer) radarTick(); } return; }
+      if (i >= m.frames.length) { if (!out.length && !RAD.frames.length) setTimeout(loadRadar, 30000); if (out.length) { RAD.frames = out; RAD.key = key; RAD.i = 0; $('radarBox').style.display = 'flex'; $('radarEnd').textContent = out[out.length - 1].label.toUpperCase(); $('radarAge').textContent = 'UPDATED ' + new Date(m.frames[0].t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }); if (!RAD.timer) radarTick(); } return; }
       var f = m.frames[i++], img = new Image(); img.crossOrigin = 'anonymous';
       img.onload = function () { try { sc.clearRect(0, 0, m.w, m.h); sc.drawImage(img, 0, 0, m.w, m.h); var s = new Uint32Array(sc.getImageData(0, 0, m.w, m.h).data.buffer), d = new ImageData(700, 420), o = new Uint32Array(d.data.buffer), L = RAD.lut;
           for (var p = 0; p < o.length; p++) if (L[p] >= 0) o[p] = s[L[p]]; out.push({ label: f.label, data: d }); } catch (e) { console.warn('radar frame', e); } next(); };
       img.onerror = next; img.src = RELAY + '/radar/' + f.i + '.png' + (q ? q + '&' : '?') + 'v=' + encodeURIComponent(f.t);
     })();
-  }).catch(function (e) { console.warn('Radar not loaded:', e); });
+  }).catch(function (e) { console.warn('Radar not loaded:', e); if (!RAD.frames.length) setTimeout(loadRadar, 30000); });
 }
 function radarTick() {
   var F = RAD.frames; if (!F.length) { RAD.timer = null; return; }

@@ -220,36 +220,48 @@ async function pollWeather() {
 const IEM = cfg('IEM_BASE', 'https://mesonet.agron.iastate.edu'), RADAR_HOURS = Math.min(17, Math.max(0, +cfg('RADAR_HOURS', 12)));
 const RADAR_BOX = [-126, 23, -66, 50], RADAR_W = 1200, RADAR_H = 540;
 const wms = (cgi, layer) => IEM + cgi + '?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=' + layer + '&STYLES=&SRS=EPSG:4326&BBOX=' + RADAR_BOX.join(',') + '&WIDTH=' + RADAR_W + '&HEIGHT=' + RADAR_H + '&FORMAT=image/png&TRANSPARENT=TRUE';
-const radar = { frames: [], run: null };
-async function getPNG(url) {
-  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 45000);
-  try { const res = await fetch(url, { signal: ctl.signal, headers: { 'User-Agent': 'WLC-Group-dispatch-wall (' + cfg('CONTACT_EMAIL', 'dispatch wall') + ')' } });
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    if (buf.length < 8 || buf.readUInt32BE(0) !== 0x89504e47) throw new Error('not a picture: ' + buf.toString('utf8', 0, 120).replace(/\s+/g, ' '));
-    return buf; } finally { clearTimeout(t); }
+const radar = { frames: [], run: null, now: null, fc: null };
+const netWhy = (e) => { const c = e && e.cause && (e.cause.code || e.cause.message); return String((e && e.message) || e).slice(0, 60) + (c ? ' (' + String(c).slice(0, 40) + ')' : ''); };
+async function getPNG(url, tries) {
+  for (let n = 0; ; n++) {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 45000);
+    try { const res = await fetch(url, { signal: ctl.signal, headers: { 'User-Agent': 'WLC-Group-dispatch-wall (' + cfg('CONTACT_EMAIL', 'dispatch wall') + ')' } });
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      if (buf.length < 8 || buf.readUInt32BE(0) !== 0x89504e47) throw new Error('not a picture: ' + buf.toString('utf8', 0, 100).replace(/\s+/g, ' '));
+      return buf; }
+    catch (e) { if (n + 1 >= (tries || 2)) throw e; await new Promise((ok) => setTimeout(ok, 2500)); }
+    finally { clearTimeout(t); }
+  }
 }
 const findKey = (o, k) => { if (!o || typeof o !== 'object') return null; if (o[k]) return o[k]; for (const x of Object.values(o)) { const v = findKey(x, k); if (v) return v; } return null; };
+/* Current radar: Iowa State's NEXRAD mosaic first, NOAA's own radar mosaic as the stand-by. */
+const NOW_SOURCES = [['Iowa State NEXRAD', () => cfg('RADAR_NOW_URL', wms('/cgi-bin/wms/nexrad/n0q.cgi', 'nexrad-n0q-900913'))],
+  ['NOAA MRMS', () => cfg('RADAR_NOW_URL_2', 'https://opengeo.ncep.noaa.gov/geoserver/conus/conus_bref_qcd/ows?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=conus_bref_qcd&STYLES=&SRS=EPSG:4326&BBOX=' + RADAR_BOX.join(',') + '&WIDTH=' + RADAR_W + '&HEIGHT=' + RADAR_H + '&FORMAT=image/png&TRANSPARENT=TRUE')]];
 async function pollRadar() {
   if (String(cfg('RADAR', 'on')).toLowerCase() === 'off') return;
-  const frames = [], problems = [];
-  try { frames.push({ label: 'Now', t: new Date().toISOString(), png: await getPNG(cfg('RADAR_NOW_URL', wms('/cgi-bin/wms/nexrad/n0q.cgi', 'nexrad-n0q-900913'))) }); }
-  catch (e) { problems.push('current radar: ' + String(e.message || e).slice(0, 100)); }
-  if (RADAR_HOURS > 0) {
+  const problems = [];
+  let got = null;
+  for (const [name, url] of NOW_SOURCES) { try { got = { png: await getPNG(url()), t: new Date().toISOString(), src: name }; break; } catch (e) { problems.push('current radar from ' + name + ': ' + netWhy(e)); } }
+  if (got) radar.now = got; else if (radar.now && Date.now() - Date.parse(radar.now.t) > 45 * 60000) radar.now = null; /* never show a "now" picture older than 45 minutes */
+  /* Forecast: the model makes a new run about once an hour, so fetch it once an hour, a few pictures at a time. */
+  if (RADAR_HOURS > 0 && (!radar.fc || Date.now() - radar.fc.at > +cfg('RADAR_FORECAST_MINUTES', 60) * 60000 || radar.fc.frames.length < RADAR_HOURS / 2)) {
     let init = null;
     try { const v = findKey(await getJSON(IEM + '/data/gis/images/4326/hrrr/refd_1080.json'), 'model_init_utc'); if (v) init = Date.parse(/Z|[+-]\d\d:?\d\d$/.test(v) ? v : v + 'Z'); } catch (e) { /* fall back to an estimate */ }
     if (!init || !isFinite(init)) init = Math.floor((Date.now() - 100 * 60000) / 3600e3) * 3600e3;
-    radar.run = new Date(init).toISOString();
-    const jobs = [];
-    for (let k = 1; k <= RADAR_HOURS; k++) {
-      const min = Math.round((Date.now() + k * 3600e3 - init) / 900e3) * 15; if (min < 0 || min > 1080) continue;
-      const layer = 'refd_' + String(min).padStart(4, '0');
-      jobs.push(getPNG(cfg('RADAR_FORECAST_URL', wms('/cgi-bin/wms/hrrr/refd.cgi', '{layer}')).replace('{layer}', layer)).then((png) => ({ k, label: '+' + k + ' h', t: new Date(Date.now() + k * 3600e3).toISOString(), png }), (e) => { problems.push('forecast +' + k + 'h: ' + String(e.message || e).slice(0, 80)); return null; }));
-    }
-    (await Promise.all(jobs)).filter(Boolean).sort((a, b) => a.k - b.k).forEach((f) => frames.push(f));
+    const base = Date.now(), frames = [], todo = [];
+    for (let k = 1; k <= RADAR_HOURS; k++) { const min = Math.round((base + k * 3600e3 - init) / 900e3) * 15; if (min >= 0 && min <= 1080) todo.push([k, 'refd_' + String(min).padStart(4, '0')]); }
+    let fails = 0;
+    for (let i = 0; i < todo.length && fails < 3; i += 3) /* three at a time; stop early if the server is not answering */
+      (await Promise.all(todo.slice(i, i + 3).map(([k, layer]) => getPNG(cfg('RADAR_FORECAST_URL', wms('/cgi-bin/wms/hrrr/refd.cgi', '{layer}')).replace('{layer}', layer), 1)
+        .then((png) => ({ k, due: base + k * 3600e3, png }), (e) => { fails++; if (problems.length < 4) problems.push('forecast +' + k + 'h: ' + netWhy(e)); return null; })))).filter(Boolean).forEach((f) => frames.push(f));
+    if (frames.length) { radar.fc = { at: base, frames: frames.sort((a, b) => a.k - b.k) }; radar.run = new Date(init).toISOString(); }
   }
-  if (frames.length) radar.frames = frames;
-  mark('radar', frames.length > 0, /* a few missing forecast hours do not take the radar off the wall */ frames.length + ' pictures' + (radar.run ? ', forecast run ' + radar.run : '') + (problems.length ? ' | ' + problems.slice(0, 3).join(' | ') : ''));
+  /* what the wall plays: the current picture, then every forecast picture that is still in the future */
+  const out = []; if (radar.now) out.push({ label: 'Now', t: radar.now.t, png: radar.now.png });
+  if (radar.fc) radar.fc.frames.forEach((f) => { const h = Math.round((f.due - Date.now()) / 3600e3); if (h >= 1) out.push({ label: '+' + h + ' h', t: new Date(f.due).toISOString(), png: f.png }); });
+  radar.frames = out;
+  mark('radar', out.length > 0, out.length + ' pictures' + (radar.now ? ', now from ' + radar.now.src : ', no current picture') + (radar.fc ? ', forecast fetched ' + new Date(radar.fc.at).toISOString().slice(11, 16) + 'Z' : ', no forecast') + (problems.length ? ' | ' + problems.join(' | ') : ''));
 }
 
 /* ---------- Google Sheet: the fleet manager's attention list, targets and manual numbers ---------- */
@@ -302,7 +314,7 @@ function statusText() {
   return L.join('\n') + '\n';
 }
 http.createServer((req, res) => {
-  const u = new URL(req.url, 'http://x'), key = cfg('ACCESS_KEY', '');
+  const u = new URL(req.url, 'http://x'), key = /^(off|none|no|open)$/i.test(String(cfg('ACCESS_KEY', '')).trim()) ? '' : cfg('ACCESS_KEY', ''); /* no key, or the word off = open to anyone with the link */
   res.setHeader('Access-Control-Allow-Origin', '*'); res.setHeader('Cache-Control', 'no-store');
   if (u.pathname === '/healthz') { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('ok\n'); }
   /* the wall page itself, so a player can simply open  https://THIS-RELAY/wall/?key=...  */
