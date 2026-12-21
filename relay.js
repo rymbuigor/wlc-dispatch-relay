@@ -257,11 +257,36 @@ async function pollRadar() {
         .then((png) => ({ k, due: base + k * 3600e3, png }), (e) => { fails++; if (problems.length < 4) problems.push('forecast +' + k + 'h: ' + netWhy(e)); return null; })))).filter(Boolean).forEach((f) => frames.push(f));
     if (frames.length) { radar.fc = { at: base, frames: frames.sort((a, b) => a.k - b.k) }; radar.run = new Date(init).toISOString(); }
   }
-  /* what the wall plays: the current picture, then every forecast picture that is still in the future */
-  const out = []; if (radar.now) out.push({ label: 'Now', t: radar.now.t, png: radar.now.png });
+  /* No forecast at all: fall back to the last two hours of real radar from NOAA, so the map still shows which way storms move. */
+  const haveFc = radar.fc && radar.fc.frames.some((f) => f.due - Date.now() > 30 * 60000);
+  if (!haveFc && String(cfg('RADAR_PAST', 'on')).toLowerCase() !== 'off') {
+    try {
+      const base = cfg('RADAR_PAST_BASE', 'https://opengeo.ncep.noaa.gov/geoserver/conus/conus_bref_qcd/ows');
+      const xml = await getJSON(base + '?service=WMS&version=1.1.1&request=GetCapabilities', { raw: true });
+      const m = xml.match(/<(?:Dimension|Extent)[^>]*name="time"[^>]*>([^<]+)</i); if (!m) throw new Error('no time list in the radar catalogue');
+      let times = [];
+      for (const part of m[1].split(',').map((s) => s.trim()).filter(Boolean)) {
+        const iv = part.split('/');
+        if (iv.length === 3) { const a = Date.parse(iv[0]), b = Date.parse(iv[1]), pm = iv[2].match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/), step = pm ? ((+pm[1] || 0) * 3600 + (+pm[2] || 0) * 60 + (+pm[3] || 0)) * 1000 : 0;
+          if (step > 0) for (let x = Math.max(a, b - 3 * 3600e3); x <= b; x += step) times.push([x, new Date(x).toISOString().replace('.000Z', 'Z')]); }
+        else { const x = Date.parse(part); if (isFinite(x)) times.push([x, part]); }
+      }
+      if (!times.length) throw new Error('empty time list');
+      const newest = Math.max(...times.map((x) => x[0])), want = [120, 100, 80, 60, 40, 20], past = [], used = {};
+      radar.pastCache = radar.pastCache || {};
+      for (const ago of want) { let best = null; for (const x of times) if (!best || Math.abs(x[0] - (newest - ago * 60000)) < Math.abs(best[0] - (newest - ago * 60000))) best = x;
+        if (!best || used[best[1]] || best[0] >= newest) continue; used[best[1]] = true;
+        try { const png = radar.pastCache[best[1]] || await getPNG(base + '?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=conus_bref_qcd&STYLES=&SRS=EPSG:4326&BBOX=' + RADAR_BOX.join(',') + '&WIDTH=' + RADAR_W + '&HEIGHT=' + RADAR_H + '&FORMAT=image/png&TRANSPARENT=TRUE&TIME=' + encodeURIComponent(best[1]), 1);
+          past.push({ at: best[0], key: best[1], png }); } catch (e) { if (problems.length < 6) problems.push('earlier radar: ' + netWhy(e)); } }
+      radar.pastCache = {}; past.forEach((f) => { radar.pastCache[f.key] = f.png; }); radar.past = past;
+    } catch (e) { problems.push('earlier radar: ' + netWhy(e)); radar.past = radar.past || []; }
+  } else radar.past = [];
+  /* what the wall plays: earlier radar if there is no forecast, the current picture, then every forecast picture still in the future */
+  const out = []; (radar.past || []).forEach((f) => { const mins = Math.round((Date.now() - f.at) / 60000); if (mins >= 10 && mins <= 200) out.push({ label: mins >= 60 ? '-' + Math.floor(mins / 60) + ' h' + (mins % 60 >= 10 ? ' ' + Math.round(mins % 60 / 10) * 10 : '') : '-' + Math.round(mins / 10) * 10 + ' min', t: new Date(f.at).toISOString(), png: f.png }); });
+  if (radar.now) out.push({ label: 'Now', t: radar.now.t, png: radar.now.png });
   if (radar.fc) radar.fc.frames.forEach((f) => { const h = Math.round((f.due - Date.now()) / 3600e3); if (h >= 1) out.push({ label: '+' + h + ' h', t: new Date(f.due).toISOString(), png: f.png }); });
   radar.frames = out;
-  mark('radar', out.length > 0, out.length + ' pictures' + (radar.now ? ', now from ' + radar.now.src : ', no current picture') + (radar.fc ? ', forecast fetched ' + new Date(radar.fc.at).toISOString().slice(11, 16) + 'Z' : ', no forecast') + (problems.length ? ' | ' + problems.join(' | ') : ''));
+  mark('radar', out.length > 0, out.length + ' pictures' + ((radar.past || []).length ? ', ' + radar.past.length + ' earlier radar' : '') + (radar.now ? ', now from ' + radar.now.src : ', no current picture') + (radar.fc ? ', forecast fetched ' + new Date(radar.fc.at).toISOString().slice(11, 16) + 'Z' : ', no forecast') + (problems.length ? ' | ' + problems.join(' | ') : ''));
 }
 
 /* ---------- Google Sheet: the fleet manager's attention list, targets and manual numbers ---------- */
